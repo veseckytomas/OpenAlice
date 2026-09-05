@@ -133,12 +133,17 @@ export const marketHandlers = [
           })
         })()
     const sourceId = barId ? barId.split('|')[0] : 'yfinance'
+    const source = sourceId === 'alpaca-paper' ? 'uta' : 'vendor'
     const session = url.searchParams.get('session')
     const meta: BarMeta = {
       symbol: selected.symbol, from: results[0]?.date ?? '', to: results[results.length - 1]?.date ?? '', bars: results.length,
-      source: sourceId === 'alpaca-paper' ? 'uta' : 'vendor', sourceId, barId: barId ?? `${sourceId}|${selected.symbol}`,
+      source, sourceId, barId: barId ?? `${sourceId}|${selected.symbol}`,
       provider: sourceId, barCapability: sourceId === 'alpaca-paper' ? 'iex' : 'delayed',
-      ...(session === 'regular' || session === 'extended' ? { session, sessionForced: false } : {}),
+      // Only the UTA route resolves a session; vendor bars carry none however
+      // the query was spelled.
+      ...(source === 'uta' && (session === 'regular' || session === 'extended')
+        ? { session, sessionForced: false }
+        : {}),
     }
     meta.quality = { scope: 'fetched_window_before_count', inspectedRows: results.length,
       excludedRows: 0, latestExcludedRecordAt: null, latestExcludedFields: [], reason: null }
