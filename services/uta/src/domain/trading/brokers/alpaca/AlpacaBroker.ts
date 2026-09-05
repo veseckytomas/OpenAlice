@@ -30,6 +30,7 @@ import {
   type ExpandContractFilters,
   type ContractExpansion,
 } from '../types.js'
+import { refuseOcaLinkage } from '../../oca.js'
 import '../../contract-ext.js'
 import type {
   AlpacaBrokerConfig,
@@ -314,6 +315,7 @@ export class AlpacaBroker implements IBroker {
   // ---- Trading operations ----
 
   async placeOrder(contract: Contract, order: Order, tpsl?: TpSlParams): Promise<PlaceOrderResult> {
+    refuseOcaLinkage('Alpaca', order)
     const symbol = this.canonicalSymbol(contract)
     if (!symbol) {
       return { success: false, error: 'Cannot resolve contract to Alpaca symbol' }
@@ -404,6 +406,7 @@ export class AlpacaBroker implements IBroker {
   }
 
   async modifyOrder(orderId: string, changes: Partial<Order>): Promise<PlaceOrderResult> {
+    refuseOcaLinkage('Alpaca', changes)
     try {
       const existing = await this.client.getOrder(orderId) as AlpacaOrderRaw
       const contract = this.contractFor(existing.symbol, existing.asset_class)
@@ -636,6 +639,9 @@ export class AlpacaBroker implements IBroker {
    * capability quality 'iex'; full SIP needs a paid data subscription.
    */
   async getHistorical(contract: Contract, params: BarParams): Promise<Bar[]> {
+    // `params.session` is ignored: getBarsV2 has no RTH filter, so the feed is
+    // always the continuous tape (the capability declares no `sessions`, and
+    // UTA marks such a read forced).
     const symbol = this.canonicalSymbol(contract)
     if (!symbol) throw new BrokerError('EXCHANGE', 'Cannot resolve contract to Alpaca symbol')
     const resolved = this.contractFor(symbol)
