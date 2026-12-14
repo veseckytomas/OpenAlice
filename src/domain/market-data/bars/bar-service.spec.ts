@@ -458,7 +458,8 @@ describe('real-use bar window regressions', () => {
     }
   })
   it('preserves the full broker end day, filters over-returned bars and keeps midnight timestamps', async () => {
-    const getHistorical = vi.fn(async () => ['2024-01-01T23:00:00Z', '2024-01-02T00:00:00Z', '2024-01-02T23:00:00Z', '2024-01-03T00:00:00Z'].map(timestamp => ({ timestamp, open: '1', high: '2', low: '0', close: '1', volume: '10' })) as unknown as Bar[])
+    const bars = ['2024-01-01T23:00:00Z', '2024-01-02T00:00:00Z', '2024-01-02T23:00:00Z', '2024-01-03T00:00:00Z'].map(timestamp => ({ timestamp, open: '1', high: '2', low: '0', close: '1', volume: '10' })) as unknown as Bar[]
+    const getHistorical = vi.fn(async (): Promise<HistoricalBarsResult> => ({ bars, session: 'extended', forced: false }))
     const svc = createBarService(makeDeps({ utaManager: { has: async () => true, get: async () => ({ getHistorical }), searchContracts: async () => [] } }))
     const result = await svc.getBars({ barId: 'test|AAPL' }, { interval: '1h', start: '2024-01-02', asOf: '2024-01-02' })
     expect(result.bars.map(b => b.date)).toEqual(['2024-01-02T00:00:00.000Z', '2024-01-02T23:00:00.000Z'])

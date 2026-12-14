@@ -987,7 +987,8 @@ describe('AlpacaBroker — OCA / bracket linkage refusal', () => {
     const acc = new AlpacaBroker({ apiKey: 'key', secretKey: 'secret', paper: true })
     const { default: Alpaca } = await import('@alpacahq/alpaca-trade-api')
     const replaceOrder = vi.fn().mockResolvedValue({ id: '1', status: 'new' })
-    ;(acc as unknown as { client: unknown }).client = { replaceOrder }
+    const getOrder = vi.fn().mockResolvedValue({ id: '1', symbol: 'AAPL', asset_class: 'us_equity', type: 'limit' })
+    ;(acc as unknown as { client: unknown }).client = { replaceOrder, getOrder }
     void Alpaca
     const result = await acc.modifyOrder('1', { lmtPrice: new Decimal('101') })
     expect(result.success).toBe(true)
