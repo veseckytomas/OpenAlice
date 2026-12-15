@@ -283,13 +283,21 @@ describe('IbkrBroker — getHistorical', () => {
     await expect(broker.getHistorical(aapl(), { interval: '1d', limit: 5 })).resolves.toEqual([])
   })
 
-  it('reports a pacing violation as a transient NETWORK error', async () => {
-    const { broker, client } = historicalBroker(
-      new Error('IBKR error 162: Historical data request pacing violation'),
-    )
-    await expect(broker.getHistorical(aapl(), { interval: '1m', limit: 5 }))
-      .rejects.toMatchObject({ code: 'NETWORK' })
-    expect(client.cancelHistoricalData).toHaveBeenCalledWith(10_001)
+  it('reports a persistent pacing violation as a transient NETWORK error', async () => {
+    vi.useFakeTimers()
+    try {
+      const { broker, client } = historicalBroker(
+        new Error('IBKR error 162: Historical data request pacing violation'),
+      )
+      const settled = expect(broker.getHistorical(aapl(), { interval: '1m', limit: 5 }))
+        .rejects.toMatchObject({ code: 'NETWORK' })
+      // Exhausts the pacing backoff (see IbkrBroker's queued-request specs).
+      await vi.advanceTimersByTimeAsync(60_000)
+      await settled
+      expect(client.cancelHistoricalData).toHaveBeenCalledWith(10_001)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('serializes concurrent requests so TWS sees one query at a time', async () => {

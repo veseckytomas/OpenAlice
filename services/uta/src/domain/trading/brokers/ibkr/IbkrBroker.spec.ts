@@ -1015,6 +1015,42 @@ describe('IbkrBroker — queued historical requests', () => {
     }
   })
 
+  const PACING = new Error('IBKR error 162: Historical Market Data Service error message:Historical data request pacing violation')
+
+  it('retries a pacing violation after a backoff instead of surfacing it', async () => {
+    vi.useFakeTimers()
+    try {
+      const { broker, bridge, client } = brokerWithContractIo(recordedContract('aapl-stock'))
+      bridge.requestHistoricalBars.mockRejectedValueOnce(PACING)
+
+      const result = broker.getHistorical(recordedContract('aapl-stock'), barParams)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(client.reqHistoricalData).toHaveBeenCalledOnce()
+      // TWS refuses an identical request within 15s, so the retry waits it out.
+      await vi.advanceTimersByTimeAsync(15_000)
+      await expect(result).resolves.toEqual([])
+      expect(client.reqHistoricalData).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives up on a persistent pacing violation with a transient NETWORK error', async () => {
+    vi.useFakeTimers()
+    try {
+      const { broker, bridge, client } = brokerWithContractIo(recordedContract('aapl-stock'))
+      bridge.requestHistoricalBars.mockRejectedValue(PACING)
+
+      const result = broker.getHistorical(recordedContract('aapl-stock'), barParams)
+      const settled = expect(result).rejects.toMatchObject({ code: 'NETWORK' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await settled
+      expect(client.reqHistoricalData).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('refuses a queued request whose socket died while it waited', async () => {
     const { broker, bridge, client } = brokerWithContractIo(recordedContract('aapl-stock'))
     let releaseFirst: (bars: never[]) => void = () => {}
