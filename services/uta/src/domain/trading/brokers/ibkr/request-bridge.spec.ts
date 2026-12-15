@@ -3,7 +3,7 @@ import { createServer, type Socket } from 'node:net'
 import { describe, it, expect, vi } from 'vitest'
 import Decimal from 'decimal.js'
 import { Connection, Contract, EClient, makeField, makeMsg, NO_VALID_ID, Order, OrderState, TickTypeEnum } from '@traderalice/ibkr'
-import { RequestBridge, acceptsCancelStatus } from './request-bridge.js'
+import { RequestBridge, CANCEL_ORDER_ANSWER } from './request-bridge.js'
 
 function stk(conId: number, symbol: string): Contract {
   const c = new Contract()
@@ -413,9 +413,9 @@ describe('RequestBridge — order request status gating', () => {
 
   it('does not complete a cancel request on a live status', async () => {
     const bridge = new RequestBridge()
-    const pending = bridge.requestOrder(31, 1_000, acceptsCancelStatus)
+    const pending = bridge.requestOrder(31, 1_000, CANCEL_ORDER_ANSWER)
 
-    bridge.orderStatus(31, 'Filled', new Decimal(5), new Decimal(0), 101, 0, 0, 0, 0, '', 0)
+    bridge.orderStatus(31, 'Submitted', new Decimal(0), new Decimal(5), 0, 0, 0, 0, 0, '', 0)
     let settled = false
     void pending.then(() => { settled = true }, () => { settled = true })
     await Promise.resolve()
@@ -423,6 +423,40 @@ describe('RequestBridge — order request status gating', () => {
 
     bridge.orderStatus(31, 'Cancelled', new Decimal(0), new Decimal(5), 0, 0, 0, 0, 0, '', 0)
     await expect(pending).resolves.toMatchObject({ orderState: { status: 'Cancelled' } })
+  })
+
+  it('answers a cancel with Filled when the fill beat it, instead of timing out', async () => {
+    const bridge = new RequestBridge()
+    const pending = bridge.requestOrder(34, 1_000, CANCEL_ORDER_ANSWER)
+    bridge.orderStatus(34, 'Filled', new Decimal(5), new Decimal(0), 101, 0, 0, 0, 0, '', 0)
+    await expect(pending).resolves.toMatchObject({ orderState: { status: 'Filled' } })
+  })
+
+  it('parks PendingCancel so a fill that lands during the cancel wins', async () => {
+    vi.useFakeTimers()
+    try {
+      const bridge = new RequestBridge()
+      const pending = bridge.requestOrder(35, 30_000, CANCEL_ORDER_ANSWER)
+      bridge.orderStatus(35, 'PendingCancel', new Decimal(0), new Decimal(5), 0, 0, 0, 0, 0, '', 0)
+      await vi.advanceTimersByTimeAsync(500)
+      bridge.orderStatus(35, 'Filled', new Decimal(5), new Decimal(0), 101, 0, 0, 0, 0, '', 0)
+      await expect(pending).resolves.toMatchObject({ orderState: { status: 'Filled' } })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('answers with the parked PendingCancel when nothing confirms it in time', async () => {
+    vi.useFakeTimers()
+    try {
+      const bridge = new RequestBridge()
+      const pending = bridge.requestOrder(36, 30_000, CANCEL_ORDER_ANSWER)
+      bridge.orderStatus(36, 'PendingCancel', new Decimal(0), new Decimal(5), 0, 0, 0, 0, 0, '', 0)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(pending).resolves.toMatchObject({ orderState: { status: 'PendingCancel' } })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('answers with the Inactive hold when no error or live status follows', async () => {
