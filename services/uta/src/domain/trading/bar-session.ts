@@ -18,7 +18,12 @@ const CONTINUOUS_BY_DEFAULT = new Set(['FUT', 'FOP', 'CFD', 'CMDTY'])
 export interface ResolvedBarSession {
   /** The session the broker will actually be asked for. */
   session: BarSession
-  /** True when the resolved session is not what the caller asked for. */
+  /**
+   * True when the served session differs from the one the caller asked for
+   * or, when the caller asked for none, from the instrument's own default. A
+   * stock with no session requested defaults to `regular`, so continuous bars
+   * served for it are flagged even though no session was named.
+   */
   forced: boolean
 }
 

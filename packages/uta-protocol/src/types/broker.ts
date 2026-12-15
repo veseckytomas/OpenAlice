@@ -382,7 +382,10 @@ export interface HistoricalBarsResult {
   bars: Bar[]
   /** The session these bars actually cover. */
   session: BarSession
-  /** True when the requested session could not be honored. */
+  /**
+   * True when `session` differs from the requested session or, with none
+   * requested, from the instrument's default (`regular` for stocks/options).
+   */
   forced: boolean
 }
 

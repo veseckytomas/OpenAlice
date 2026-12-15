@@ -138,10 +138,12 @@ export const marketHandlers = [
       symbol: selected.symbol, from: results[0]?.date ?? '', to: results[results.length - 1]?.date ?? '', bars: results.length,
       source, sourceId, barId: barId ?? `${sourceId}|${selected.symbol}`,
       provider: sourceId, barCapability: sourceId === 'alpaca-paper' ? 'iex' : 'delayed',
-      // Only the UTA route resolves a session; vendor bars carry none however
-      // the query was spelled.
-      ...(source === 'uta' && (session === 'regular' || session === 'extended')
-        ? { session, sessionForced: false }
+      // Only the UTA route resolves a session, and it always reports one;
+      // vendor bars carry none however the query was spelled. Alpaca declares
+      // no session filter, so UTA serves the continuous tape and flags it as
+      // forced unless 'extended' was what the caller asked for.
+      ...(source === 'uta'
+        ? { session: 'extended' as const, ...(session === 'extended' ? {} : { sessionForced: true }) }
         : {}),
     }
     return HttpResponse.json({ results, meta })
