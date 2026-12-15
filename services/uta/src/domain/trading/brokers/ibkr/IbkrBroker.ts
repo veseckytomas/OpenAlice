@@ -692,13 +692,13 @@ export class IbkrBroker implements IBroker {
 
       // A filled entry is a real position, so cancelling the surviving legs
       // would strip its protection. Report the entry plus the legs that landed.
-      if (parentResult && FILLED_PARENT_STATUSES.has(parentResult.orderState.status)) {
+      if (parentResult && this.parentHasFilled(bracket.parentId, parentResult.orderState.status)) {
         return {
           success: true,
           orderId: String(bracket.parentId),
           orderState: parentResult.orderState,
           legs: acknowledged,
-          message: `Entry ${bracket.parentId} is ${parentResult.orderState.status} but ${bracket.children.length - acknowledged.length} protective leg(s) were not acknowledged (${failure.reason instanceof Error ? failure.reason.message : String(failure.reason)}). Verify protection at the venue.`,
+          message: `Entry ${bracket.parentId} has filled (or partially filled) but ${bracket.children.length - acknowledged.length} protective leg(s) were not acknowledged (${failure.reason instanceof Error ? failure.reason.message : String(failure.reason)}). Verify protection at the venue.`,
         }
       }
 
@@ -708,6 +708,17 @@ export class IbkrBroker implements IBroker {
       this.cancelQuietly(ids)
       throw err
     }
+  }
+
+  /**
+   * The acknowledgement status is the FIRST live status the parent answered
+   * with (usually PreSubmitted/Submitted); a fill that lands while the children
+   * are still being acknowledged only shows up in the orderStatus fill data.
+   */
+  private parentHasFilled(parentId: number, acknowledgedStatus: string): boolean {
+    if (FILLED_PARENT_STATUSES.has(acknowledgedStatus)) return true
+    const fill = this.bridge.getFillData(parentId)
+    return fill != null && fill.filled.gt(0)
   }
 
   /** Best-effort unwind: a cancel that TWS refuses must not mask the cause. */

@@ -53,6 +53,7 @@ function brokerWithContractIo(resolvedContract = usdChfContract()): {
     getNextOrderId: ReturnType<typeof vi.fn>
     lastInboundAt: number
     requestOrder: ReturnType<typeof vi.fn>
+    getFillData: ReturnType<typeof vi.fn>
     markDead: ReturnType<typeof vi.fn>
   }
   client: {
@@ -79,6 +80,7 @@ function brokerWithContractIo(resolvedContract = usdChfContract()): {
     requestOrder: vi.fn(async (_orderId: number, _timeoutMs?: number, accepts?: (status: string) => boolean) => ({
       orderState: { status: accepts && !accepts('Submitted') ? 'Cancelled' : 'Submitted' },
     })),
+    getFillData: vi.fn((): { filled: Decimal; avgFillPrice: number } | undefined => undefined),
     markDead: vi.fn(),
     lastInboundAt: 0,
   }
@@ -365,6 +367,29 @@ describe('IbkrBroker — native attached TP/SL bracket', () => {
 
     expect(result.success).toBe(true)
     expect(result.orderId).toBe('42')
+    expect(result.legs).toEqual([{ orderId: '43', kind: 'takeProfit' }])
+    expect(result.message).toMatch(/protective leg/i)
+    expect(client.cancelOrder).not.toHaveBeenCalled()
+  })
+
+  it('keeps the surviving legs when the entry filled after it was first acknowledged', async () => {
+    // A live parent answers PreSubmitted/Submitted first; the fill arrives later
+    // as an orderStatus, so the acknowledgement status alone cannot see it.
+    const { broker, bridge, client } = brokerWithContractIo(recordedContract('aapl-stock'))
+    bridge.requestOrder.mockImplementation(async (orderId: number) => {
+      if (orderId === 44) throw new Error('TWS error 110: minimum price variation')
+      return { orderState: { status: 'Submitted' } }
+    })
+    bridge.getFillData.mockImplementation((orderId: number) =>
+      orderId === 42 ? { filled: new Decimal(1), avgFillPrice: 100 } : undefined)
+    const { contract, order } = stkOrder()
+
+    const result = await broker.placeOrder(contract, order, {
+      takeProfit: { price: '120' },
+      stopLoss: { price: '90' },
+    })
+
+    expect(result.success).toBe(true)
     expect(result.legs).toEqual([{ orderId: '43', kind: 'takeProfit' }])
     expect(result.message).toMatch(/protective leg/i)
     expect(client.cancelOrder).not.toHaveBeenCalled()
