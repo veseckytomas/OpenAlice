@@ -139,6 +139,19 @@ const FILLED_PARENT_STATUSES = new Set(['Filled', 'PartiallyFilled'])
 
 const CANCEL_CONFIRMED_STATUSES = new Set(['Cancelled', 'ApiCancelled', 'PendingCancel'])
 
+/**
+ * Backoff before each pacing retry. TWS refuses an identical historical request
+ * within 15s, so the first wait clears that window.
+ */
+const HISTORICAL_PACING_RETRY_DELAYS_MS = [15_000, 30_000] as const
+
+/** A transient NETWORK error that the historical queue retries before surfacing. */
+class HistoricalPacingError extends BrokerError {
+  constructor(message: string) {
+    super('NETWORK', message)
+  }
+}
+
 interface OptionMarkOverlay {
   marketPrice: string
   marketValue: string
@@ -1141,44 +1154,59 @@ export class IbkrBroker implements IBroker {
     this._ensureAlive()
     const routedContract = await this.resolveRoutableContract(contract)
 
+    // Pacing is connection-wide, so the backoff holds the queue: letting the
+    // next request through would only extend the violation.
     return this.enqueueHistorical(async () => {
-      // Queue time can be long, so the window is derived and the socket
-      // re-checked at dispatch rather than at enqueue.
-      this._ensureAlive()
-      // secType picks the default price stream: spot FX (`CASH`) has no TRADES.
-      const request = buildHistoricalRequest(params, new Date(), routedContract.secType)
-      const reqId = this.bridge.allocReqId()
-      const promise = this.bridge.requestHistoricalBars(reqId)
-      this.client.reqHistoricalData(
-        reqId,
-        routedContract,
-        request.endDateTime,
-        request.durationStr,
-        request.barSizeSetting,
-        request.whatToShow,
-        request.useRTH,
-        request.formatDate,
-        false, // keepUpToDate: this is a one-shot query, not a subscription
-        [],
-      )
-      try {
-        return decodeBars(await promise, params)
-      } catch (err) {
-        // Frees the HMDS slot; a cancel for a finished query is a harmless no-op.
-        try { this.client.cancelHistoricalData(reqId) } catch { /* best-effort */ }
-        const kind = classifyHistoricalError(err)
-        if (kind === 'empty') return []
-        if (kind === 'pacing') {
-          throw new BrokerError(
-            'NETWORK',
-            `IBKR historical-data pacing limit hit for ${resolveSymbol(routedContract) ?? 'contract'} `
-            + `(${params.interval}). Retry shortly; reduce concurrent bar requests. Original: `
-            + `${err instanceof Error ? err.message : String(err)}`,
-          )
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await this.requestHistoricalOnce(routedContract, params)
+        } catch (err) {
+          const delay = HISTORICAL_PACING_RETRY_DELAYS_MS[attempt]
+          if (!(err instanceof HistoricalPacingError) || delay === undefined) throw err
+          await new Promise(resolve => setTimeout(resolve, delay))
         }
-        throw BrokerError.from(err)
       }
     })
+  }
+
+  /** One `reqHistoricalData` round-trip; a pacing violation throws `HistoricalPacingError`. */
+  private async requestHistoricalOnce(routedContract: Contract, params: BarParams): Promise<Bar[]> {
+    // Queue time and pacing backoff can be long, so the window is derived and
+    // the socket re-checked at dispatch rather than at enqueue.
+    this._ensureAlive()
+    // secType picks the default price stream: spot FX (`CASH`) has no TRADES.
+    const request = buildHistoricalRequest(params, new Date(), routedContract.secType)
+    const reqId = this.bridge.allocReqId()
+    const promise = this.bridge.requestHistoricalBars(reqId)
+    this.client.reqHistoricalData(
+      reqId,
+      routedContract,
+      request.endDateTime,
+      request.durationStr,
+      request.barSizeSetting,
+      request.whatToShow,
+      request.useRTH,
+      request.formatDate,
+      false, // keepUpToDate: this is a one-shot query, not a subscription
+      [],
+    )
+    try {
+      return decodeBars(await promise, params)
+    } catch (err) {
+      // Frees the HMDS slot; a cancel for a finished query is a harmless no-op.
+      try { this.client.cancelHistoricalData(reqId) } catch { /* best-effort */ }
+      const kind = classifyHistoricalError(err)
+      if (kind === 'empty') return []
+      if (kind === 'pacing') {
+        throw new HistoricalPacingError(
+          `IBKR historical-data pacing limit hit for ${resolveSymbol(routedContract) ?? 'contract'} `
+          + `(${params.interval}) after ${HISTORICAL_PACING_RETRY_DELAYS_MS.length} retries. `
+          + `Reduce concurrent bar requests. Original: `
+          + `${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+      throw BrokerError.from(err)
+    }
   }
 
   // ==================== Capabilities ====================
