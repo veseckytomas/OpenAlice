@@ -372,8 +372,9 @@ function WebhookEditor({ options, onChange }: EditorProps) {
           className={inputClass}
           type="number"
           min={1}
+          step={1}
           value={ms}
-          onChange={(e) => onChange({ ...options, timeoutMs: Number(e.target.value) })}
+          onChange={(e) => onChange({ ...options, timeoutMs: Math.round(Number(e.target.value)) })}
         />
         <p className="text-[10px] text-muted-foreground/60 mt-1">
           No answer within this time refuses the operation.

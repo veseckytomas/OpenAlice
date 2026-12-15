@@ -84,6 +84,37 @@ describe('webhook guard', () => {
     expect(dispatcher).not.toHaveBeenCalled()
   })
 
+  it('refuses the push with a generic reason on a deny without one', async () => {
+    handler = respondJson(200, { decision: 'deny' })
+    const { dispatcher, push } = guardedPush({ url })
+
+    const result = await push(placeOrder)
+
+    expect(result).toEqual({ success: false, error: '[guard:webhook] denied by endpoint' })
+    expect(dispatcher).not.toHaveBeenCalled()
+  })
+
+  it('refuses the push instead of following a redirect to another endpoint', async () => {
+    const other = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ decision: 'allow' }))
+    })
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    const otherUrl = `http://127.0.0.1:${(other.address() as AddressInfo).port}/guard`
+    handler = (_req, _body, res) => {
+      res.writeHead(307, { location: otherUrl })
+      res.end()
+    }
+    const { dispatcher, push } = guardedPush({ url })
+
+    const result = await push(placeOrder) as { success: boolean; error: string }
+    other.closeAllConnections()
+    await new Promise<void>((resolve) => other.close(() => resolve()))
+
+    expect(result).toEqual({ success: false, error: '[guard:webhook] endpoint answered HTTP 307' })
+    expect(dispatcher).not.toHaveBeenCalled()
+  })
+
   it('refuses the push when the endpoint answers non-2xx, even with an allow body', async () => {
     handler = respondJson(500, { decision: 'allow' })
     const { dispatcher, push } = guardedPush({ url })
@@ -162,6 +193,8 @@ describe('webhook guard', () => {
     ['a non-http url', { url: 'file:///etc/passwd' }],
     ['a zero timeout', { url: 'http://127.0.0.1:1/guard', timeoutMs: 0 }],
     ['a non-numeric timeout', { url: 'http://127.0.0.1:1/guard', timeoutMs: 'soon' }],
+    ['a fractional timeout', { url: 'http://127.0.0.1:1/guard', timeoutMs: 1.5 }],
+    ['a timeout beyond the timer range', { url: 'http://127.0.0.1:1/guard', timeoutMs: 5e9 }],
   ])('throws on creation with %s', (_label, options) => {
     expect(() => resolveGuards([{ type: 'webhook', options }])).toThrow(/^webhook guard/)
   })

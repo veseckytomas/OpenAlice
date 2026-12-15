@@ -1,6 +1,8 @@
 import type { OperationGuard, GuardContext } from './types.js'
 
 const DEFAULT_TIMEOUT_MS = 5_000
+/** Largest delay AbortSignal.timeout accepts. */
+const MAX_TIMEOUT_MS = 2 ** 32 - 1
 
 export class WebhookGuard implements OperationGuard {
   readonly name = 'webhook'
@@ -13,8 +15,8 @@ export class WebhookGuard implements OperationGuard {
       throw new Error('webhook guard requires an http(s) "url" in options')
     }
     const timeoutMs = Number(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-      throw new Error('webhook guard requires a positive "timeoutMs" in options')
+    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
+      throw new Error(`webhook guard requires an integer "timeoutMs" between 1 and ${MAX_TIMEOUT_MS} in options`)
     }
     this.url = url.href
     this.timeoutMs = timeoutMs
@@ -29,6 +31,8 @@ export class WebhookGuard implements OperationGuard {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(ctx),
         signal: AbortSignal.timeout(this.timeoutMs),
+        // A redirect is answered as a non-2xx refusal, never followed to another endpoint.
+        redirect: 'manual',
       })
       text = await res.text()
     } catch (err) {

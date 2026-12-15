@@ -107,14 +107,14 @@ Asks an external HTTP endpoint whether each operation may reach the broker. Use 
 
 For every operation (including cancels and closes), the guard POSTs the guard context (`operation`, `positions`, `account`) as JSON to `url`. The endpoint answers `{ "decision": "allow" }` or `{ "decision": "deny", "reason": "..." }`.
 
-The guard fails closed: the operation goes to the broker only on an explicit `allow`. It is rejected when the endpoint denies, the request fails, the response is not 2xx or not valid JSON, the `decision` is missing or unrecognised, or no answer arrives within `timeoutMs` (default 5000):
+The guard fails closed: the operation goes to the broker only on an explicit `allow`. It is rejected when the endpoint denies, the request fails, the response is not 2xx (redirects are not followed) or not valid JSON, the `decision` is missing or unrecognised, or no answer arrives within `timeoutMs` (default 5000):
 
 ```
 [guard:webhook] daily loss limit reached
 [guard:webhook] endpoint did not answer within 5000ms
 ```
 
-A missing or non-http(s) `url`, or a non-positive `timeoutMs`, is a configuration error when the account starts.
+A missing or non-http(s) `url`, or a `timeoutMs` that is not a positive integer, is a configuration error when the account starts.
 
 ## Configuring Guards
 
