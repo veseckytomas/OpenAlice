@@ -71,26 +71,48 @@ const SNAPSHOT_TIMEOUT_MS = 12_500
 const ACCOUNT_READY_TIMEOUT_MS = 20_000
 
 /**
- * How long an `Inactive` status is parked before it is accepted as the answer.
- * TWS uses `Inactive` for both a reject and a legitimate hold, so the window
- * lets a reject's `error()` arrive first.
+ * How long a non-final status is parked before it is accepted as the answer.
+ * TWS uses `Inactive` for both a reject and a legitimate hold, so its window
+ * lets a reject's `error()` arrive first. `PendingCancel` means the cancel was
+ * sent but not confirmed, so its window lets a `Cancelled` or a fill that beat
+ * the cancel arrive first.
  */
-const INACTIVE_GRACE_MS = 1_500
+const PARKED_STATUS_GRACE_MS: Readonly<Record<string, number>> = {
+  Inactive: 1_500,
+  PendingCancel: 3_000,
+}
 
-const acceptsLiveStatus = (status: string): boolean => status !== 'Inactive'
+/** Statuses that confirm a cancel took effect at the venue. */
+export const CANCEL_CONFIRMED_STATUSES: ReadonlySet<string> = new Set(['Cancelled', 'ApiCancelled'])
 
 /**
- * A cancel must not be completed by `Submitted`/`Filled`/`PreSubmitted`, or a
- * fill that beat the cancel is recorded as a cancel.
+ * Which callback statuses answer an order request outright, and which are
+ * parked (see `PARKED_STATUS_GRACE_MS`) in case a better answer follows.
  */
-const CANCEL_CONFIRMING_STATUSES = new Set(['Cancelled', 'ApiCancelled', 'PendingCancel'])
-export const acceptsCancelStatus = (status: string): boolean =>
-  CANCEL_CONFIRMING_STATUSES.has(status)
+export interface OrderAnswerPolicy {
+  accepts(status: string): boolean
+  parks(status: string): boolean
+}
+
+/** A placement or modify: any live status answers; `Inactive` is parked. */
+export const LIVE_ORDER_ANSWER: OrderAnswerPolicy = {
+  accepts: status => status !== 'Inactive',
+  parks: status => status === 'Inactive',
+}
+
+/**
+ * A cancel must not be completed by `Submitted`/`PreSubmitted`, and a fill that
+ * beat it answers as `Filled` so it is never recorded as a cancel.
+ */
+export const CANCEL_ORDER_ANSWER: OrderAnswerPolicy = {
+  accepts: status => CANCEL_CONFIRMED_STATUSES.has(status) || status === 'Filled',
+  parks: status => status === 'Inactive' || status === 'PendingCancel',
+}
 
 interface PendingOrderRequest extends PendingRequest<CollectedOpenOrder> {
-  /** Which callback status completes this request. */
-  accepts: (status: string) => boolean
-  /** Deferred `Inactive` answer, resolved if nothing better arrives. */
+  /** Which callback statuses complete or park this request. */
+  answer: OrderAnswerPolicy
+  /** Deferred parked answer, resolved if nothing better arrives. */
   hold?: { value: CollectedOpenOrder; timer: ReturnType<typeof setTimeout> }
 }
 
@@ -301,20 +323,20 @@ export class RequestBridge extends DefaultEWrapper {
   // ---- Mode B: orderId-based requests ----
 
   /**
-   * Registers a pending order request. Cancels must pass `acceptsCancelStatus`
+   * Registers a pending order request. Cancels must pass `CANCEL_ORDER_ANSWER`
    * so a fill cannot be mistaken for a cancel.
    */
   requestOrder(
     orderId: number,
     timeoutMs = DEFAULT_TIMEOUT_MS,
-    accepts: (status: string) => boolean = acceptsLiveStatus,
+    answer: OrderAnswerPolicy = LIVE_ORDER_ANSWER,
   ): Promise<CollectedOpenOrder> {
     return new Promise<CollectedOpenOrder>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.clearOrderPending(orderId)
         reject(new BrokerError('NETWORK', `Order ${orderId} timed out after ${timeoutMs}ms`))
       }, timeoutMs)
-      this.orderPending.set(orderId, { resolve, reject, timer, accepts })
+      this.orderPending.set(orderId, { resolve, reject, timer, answer })
     })
   }
 
@@ -535,21 +557,25 @@ export class RequestBridge extends DefaultEWrapper {
   }
 
   /**
-   * Routes an openOrder / orderStatus answer to its pending request. An
-   * `Inactive` status is parked for `INACTIVE_GRACE_MS` so a reject's `error()`
-   * or a later live status can win.
+   * Routes an openOrder / orderStatus answer to its pending request. A parked
+   * status waits out its grace window so a reject's `error()` or a better
+   * status can win; the first parked status keeps its window.
    */
   private answerOrderRequest(orderId: number, value: CollectedOpenOrder): void {
     const entry = this.orderPending.get(orderId)
     if (!entry) return
-    if (entry.accepts(value.orderState.status)) {
+    const status = value.orderState.status
+    if (entry.answer.accepts(status)) {
       this.resolveOrderRequest(orderId, value)
       return
     }
-    if (value.orderState.status !== 'Inactive' || entry.hold) return
+    if (!entry.answer.parks(status) || entry.hold) return
     entry.hold = {
       value,
-      timer: setTimeout(() => this.resolveOrderRequest(orderId, value), INACTIVE_GRACE_MS),
+      timer: setTimeout(
+        () => this.resolveOrderRequest(orderId, value),
+        PARKED_STATUS_GRACE_MS[status] ?? PARKED_STATUS_GRACE_MS.Inactive,
+      ),
     }
   }
 

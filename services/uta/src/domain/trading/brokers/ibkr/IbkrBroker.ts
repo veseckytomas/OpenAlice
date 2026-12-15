@@ -47,7 +47,7 @@ import {
 } from '../types.js'
 import '../../contract-ext.js'
 import { derivePositionMath } from '../../position-math.js'
-import { RequestBridge, acceptsCancelStatus } from './request-bridge.js'
+import { RequestBridge, CANCEL_CONFIRMED_STATUSES, CANCEL_ORDER_ANSWER } from './request-bridge.js'
 import { resolveSymbol } from './ibkr-contracts.js'
 import { applyStandaloneOcaType, buildIbkrBracket, refuseBracketOcaGroup } from './ibkr-bracket.js'
 import { refuseOcaRevision } from '../../oca.js'
@@ -136,8 +136,6 @@ const OPTION_MARK_FAILURE_TTL_MS = 60_000
 const OPTION_MARK_CONCURRENCY = 8
 
 const FILLED_PARENT_STATUSES = new Set(['Filled', 'PartiallyFilled'])
-
-const CANCEL_CONFIRMED_STATUSES = new Set(['Cancelled', 'ApiCancelled', 'PendingCancel'])
 
 /**
  * Backoff before each pacing retry. TWS refuses an identical historical request
@@ -798,13 +796,23 @@ export class IbkrBroker implements IBroker {
       const numericId = parseInt(orderId, 10)
       // A fill that beat the cancel must not resolve it, or the ledger records a
       // cancelled order over an open position.
-      const promise = this.bridge.requestOrder(numericId, undefined, acceptsCancelStatus)
+      const promise = this.bridge.requestOrder(numericId, undefined, CANCEL_ORDER_ANSWER)
       this.client.cancelOrder(numericId, orderCancel ?? new OrderCancel())
       const result = await promise
 
       const status = result.orderState?.status || 'Cancelled'
       const os = new OrderState()
       os.status = status
+      if (status === 'PendingCancel') {
+        // Sent but not yet confirmed: the order can still fill, so it stays in
+        // the ledger's pending lane and order-sync settles it.
+        return {
+          success: true,
+          orderId,
+          orderState: os,
+          message: `Cancel of order ${orderId} requested; TWS still reports PendingCancel, so it is not confirmed yet.`,
+        }
+      }
       if (!CANCEL_CONFIRMED_STATUSES.has(status)) {
         return {
           success: false,
