@@ -22,6 +22,7 @@ export const CRYPTO_GUARD_TYPES: GuardType[] = [
   { type: 'max-leverage', label: 'Max Leverage', desc: 'Caps leverage for all symbols, with optional per-symbol overrides.' },
   { type: 'cooldown', label: 'Cooldown', desc: 'Enforces a minimum interval between trades on the same symbol.' },
   { type: 'symbol-whitelist', label: 'Symbol Whitelist', desc: 'Restricts trading to a specific set of symbols.' },
+  { type: 'webhook', label: 'Webhook', desc: 'Asks an external HTTP endpoint before each operation; refuses on deny, error, or timeout.' },
 ]
 
 /** Securities guards (no max-leverage) */
@@ -29,6 +30,7 @@ export const SECURITIES_GUARD_TYPES: GuardType[] = [
   { type: 'max-position-size', label: 'Max Position Size', desc: 'Limits each position as a percentage of account equity.' },
   { type: 'cooldown', label: 'Cooldown', desc: 'Enforces a minimum interval between trades on the same symbol.' },
   { type: 'symbol-whitelist', label: 'Symbol Whitelist', desc: 'Restricts trading to a specific set of symbols.' },
+  { type: 'webhook', label: 'Webhook', desc: 'Asks an external HTTP endpoint before each operation; refuses on deny, error, or timeout.' },
 ]
 
 const GUARD_DEFAULTS: Record<string, Record<string, unknown>> = {
@@ -36,6 +38,7 @@ const GUARD_DEFAULTS: Record<string, Record<string, unknown>> = {
   'max-leverage': { maxLeverage: 10 },
   cooldown: { minIntervalMs: 60000 },
   'symbol-whitelist': { symbols: [] },
+  webhook: { url: '', timeoutMs: 5000 },
 }
 
 // ==================== Summary ====================
@@ -57,6 +60,10 @@ export function guardSummary(g: GuardEntry): string {
     case 'symbol-whitelist': {
       const symbols = (g.options.symbols as string[] | undefined) ?? []
       return symbols.length === 0 ? 'none' : `${symbols.length} symbols`
+    }
+    case 'webhook': {
+      const url = typeof g.options.url === 'string' ? g.options.url : ''
+      return url || 'no URL'
     }
     default:
       return g.type
@@ -251,6 +258,8 @@ function GuardOptionsEditor({
       return <CooldownEditor options={options} onChange={onChange} />
     case 'symbol-whitelist':
       return <SymbolWhitelistEditor options={options} onChange={onChange} />
+    case 'webhook':
+      return <WebhookEditor options={options} onChange={onChange} />
     default:
       return <GenericEditor options={options} onChange={onChange} />
   }
@@ -338,6 +347,39 @@ function SymbolWhitelistEditor({ options, onChange }: EditorProps) {
         Comma-separated list of symbols allowed for trading.
       </p>
     </Field>
+  )
+}
+
+function WebhookEditor({ options, onChange }: EditorProps) {
+  const url = typeof options.url === 'string' ? options.url : ''
+  const ms = Number(options.timeoutMs ?? 5000)
+  return (
+    <div className="space-y-2">
+      <Field label="Endpoint URL">
+        <input
+          className={inputClass}
+          type="url"
+          placeholder="http://127.0.0.1:8787/guard"
+          value={url}
+          onChange={(e) => onChange({ ...options, url: e.target.value.trim() })}
+        />
+        <p className="text-[10px] text-muted-foreground/60 mt-1">
+          Receives each operation as JSON and must answer {'{"decision":"allow"}'} for it to reach the broker.
+        </p>
+      </Field>
+      <Field label="Timeout (ms)">
+        <input
+          className={inputClass}
+          type="number"
+          min={1}
+          value={ms}
+          onChange={(e) => onChange({ ...options, timeoutMs: Number(e.target.value) })}
+        />
+        <p className="text-[10px] text-muted-foreground/60 mt-1">
+          No answer within this time refuses the operation.
+        </p>
+      </Field>
+    </div>
   )
 }
 
