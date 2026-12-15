@@ -6,8 +6,9 @@
  *   2 REDUCE_WITH_BLOCK   reduce the remaining orders' size, block overfill
  *   3 REDUCE_NON_BLOCK    reduce the remaining orders' size, allow overfill
  *
- * TWS silently ignores a group whose type is 0, so a dropped or unset link has
- * to be refused loudly rather than placed as an unlinked order.
+ * A group whose type is 0 does not link reliably (documented as ignored by TWS,
+ * observed on paper linking like 3), so a dropped or unset link has to be
+ * refused loudly rather than placed as an order the caller cannot predict.
  */
 
 import { BrokerError } from './brokers/types.js'
@@ -19,13 +20,25 @@ export type OcaType = (typeof OCA_TYPES)[number]
 
 /** Validate a caller-supplied ocaType at the staging boundary. */
 export function assertOcaType(value: number): OcaType {
-  if (value !== 1 && value !== 2 && value !== 3) {
+  if (!(OCA_TYPES as readonly number[]).includes(value)) {
     throw new Error(
       `ocaType must be 1 (CANCEL_WITH_BLOCK), 2 (REDUCE_WITH_BLOCK) or 3 (REDUCE_NON_BLOCK); got ${String(value)}. ` +
       'Omit it to use the broker default.',
     )
   }
-  return value
+  return value as OcaType
+}
+
+/**
+ * Validates a placement's `ocaType` against its `ocaGroup`. A type with no
+ * group has nothing to apply to, and the caller meant a linked order.
+ */
+export function assertPlacementOcaType(value: number, ocaGroup: string | undefined): OcaType {
+  const type = assertOcaType(value)
+  if (!ocaGroup) {
+    throw new Error(`ocaType ${type} needs an ocaGroup to apply to; set ocaGroup or omit ocaType.`)
+  }
+  return type
 }
 
 /**
@@ -51,16 +64,22 @@ export interface OcaLinkageFields {
   parentId?: number
 }
 
+/** Names of the linkage fields set on an order or change set. */
+function presentLinkageFields(fields: OcaLinkageFields): string[] {
+  const present: string[] = []
+  if (fields.ocaGroup) present.push('ocaGroup')
+  if (fields.ocaType) present.push('ocaType')
+  if (fields.parentId) present.push('parentId')
+  return present
+}
+
 /**
  * Refuses OCA/bracket linkage on a broker that cannot express it. Call it
  * before the write's try/catch so the error propagates instead of folding into
  * a `{ success: false }` result.
  */
 export function refuseOcaLinkage(brokerLabel: string, order: OcaLinkageFields): void {
-  const present: string[] = []
-  if (order.ocaGroup) present.push('ocaGroup')
-  if (order.ocaType) present.push('ocaType')
-  if (order.parentId) present.push('parentId')
+  const present = presentLinkageFields(order)
   if (present.length === 0) return
   throw new BrokerError(
     'CONFIG',
@@ -76,17 +95,15 @@ export function refuseOcaLinkage(brokerLabel: string, order: OcaLinkageFields): 
  * before the modify's try/catch so the error propagates.
  */
 export function refuseOcaRevision(brokerLabel: string, changes: OcaLinkageFields): void {
-  const present: string[] = []
-  if (changes.ocaGroup) present.push('ocaGroup')
-  if (changes.ocaType) present.push('ocaType')
-  if (changes.parentId) present.push('parentId')
+  const present = presentLinkageFields(changes)
   if (present.length === 0) return
   throw new BrokerError(
     'CONFIG',
     `${brokerLabel} rejects OCA / bracket revision on a working order (error 10327, ` +
     `"OCA group type revision is not allowed"), so ${present.join(', ')} cannot be modified in place. ` +
     'Refusing rather than sending a re-place the venue would accept while silently DROPPING the link. ' +
-    'Cancel this order and re-place it with ocaGroup set at placement time (place the new leg with the ' +
-    'group first so protection stays continuous).',
+    'To link an ungrouped order, cancel it and re-place it with ocaGroup set at placement time (place the ' +
+    'new leg with the group first so protection stays continuous). Do not cancel a leg that is already ' +
+    'in a group: its partner is cancelled with it.',
   )
 }

@@ -123,15 +123,15 @@ Known-dead transport state reaches UTA through an explicit connection-state list
 
 1. Parent keeps the caller's entry type, price, and TIF; `transmit=false`.
 2. Opposite-side children: take-profit `LMT`, stop `STP` or `STP LMT`.
-3. Children share an OCA group with `ocaType=1` (cancel-with-block). The
+3. Children share an OCA group with `ocaType=2` (reduce-with-block). The
    parent is **not** in that group, a parent fill would otherwise cancel
-   the protective legs.
+   the protective legs. See "OCA type" below for why not type 1.
 4. Child TIF is `GTC` so protection survives a GTD/DAY entry fill.
 5. Children set `overridePercentageConstraints` so a far target is not
    rejected by the default percentage price band.
 6. The last child has `transmit=true`, which sends the whole chain as one
-   unit. TWS holds the children until the parent fills; filling one child
-   cancels the other.
+   unit. TWS holds the children until the parent fills; each fill on one
+   child reduces the other by the same quantity, so a full fill cancels it.
 
 `PlaceOrderResult.legs` carries the child ids so the ledger tracks them
 from birth. After fill, raising or trailing a stop is `modifyOrder` on
@@ -147,9 +147,15 @@ with **error 10327** ("OCA group type revision is not allowed"), and with
 the working order rests with no OCA membership while the caller believes the
 legs are linked.
 
-To link an existing protective order, place the new leg with `ocaGroup` set,
-then cancel the old order and re-place it with the same group (sequence the
-two so protection stays continuous).
+To link an existing **ungrouped** protective order, place the new leg with
+`ocaGroup` set, then cancel the old order and re-place it with the same group
+(sequence the two so protection stays continuous).
+
+Never use that recipe on an order that is **already** in a group: cancelling
+one leg of a type 2 or 3 pair cancels its partner too (observed on paper within
+~30 ms), so the cancel strips the protection it was meant to rearrange. Revise
+a paired leg in place with `modifyOrder` (price, quantity, TIF); its
+`ocaGroup` and `ocaType` survive the re-place.
 
 Because that failure mode was an accepted-but-ignored re-place, `modifyOrder`
 now verifies the venue echo generally: every requested field
@@ -161,9 +167,27 @@ ignored fields, so the ledger keeps the old working values. An
 `orderStatus`-only answer carries no order body, so its fields are reported
 as "unverified" in `message` rather than failed.
 
-A standalone `--oca-group` without `ocaType` defaults to `ocaType=1` so a
-post-fill STP+TP pair can rest together. Same-name OCA with type 0 is
-ignored by TWS and looks like a second short.
+## OCA type
+
+A standalone `--oca-group` without `ocaType` defaults to `ocaType=2`
+(reduce-with-block), the same type brackets use. Paper runs against a liquid
+US stock, filled whole and in many partials, compared the types:
+
+| `ocaType` | Partial take-profit fill | Stop triggers |
+|---|---|---|
+| 1 cancel-with-block | cancels the whole stop on the first partial; the unfilled remainder rests unprotected | take-profit pulled back, then cancelled |
+| 2 reduce-with-block | stop reduced one-for-one | take-profit pulled back to `PreSubmitted` before the stop executes, then cancelled |
+| 3 reduce-non-block | stop reduced one-for-one | take-profit stays live, so both legs can fill |
+| 0 with a shared group | single run: behaved like 3 | not blocked |
+
+Type 0 is not a dependable "unlinked" either: it is documented as ignored,
+yet one paper run linked it like type 3. UTA refuses an explicit 0 and turns a
+missing type into the default. A caller can still request 1 or 3.
+
+The modify path applies the same default when the working order's echo
+carries no `ocaType`. A pair placed under the earlier type-1 default whose
+echo omits the type would then be answered with 10327, which fails loudly
+rather than relinking silently.
 
 The entry must carry a share `totalQuantity`. A monetary-value
 (`cashQty`) entry is refused: notional sizes an ENTRY, and an opposite-side

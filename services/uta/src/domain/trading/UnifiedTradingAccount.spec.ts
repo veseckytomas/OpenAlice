@@ -758,6 +758,13 @@ describe('UTA — stageModifyOrder', () => {
     })).toThrow(/ocaType must be 1/)
   })
 
+  it('refuses an ocaType with no ocaGroup to apply it to', () => {
+    expect(() => uta.stagePlaceOrder({
+      aliceId: 'mock-paper|AAPL', action: 'SELL', orderType: 'STP', totalQuantity: '1', auxPrice: '90', ocaType: 2,
+    })).toThrow(/ocaType 2 needs an ocaGroup/)
+    expect(uta.status().staged).toHaveLength(0)
+  })
+
   it('refuses a malformed parentId on both staging paths instead of coercing it to 0', () => {
     expect(() => uta.stageModifyOrder({ orderId: 'ord-1', parentId: 'abc' }))
       .toThrow(/parentId must be a positive numeric order id/)

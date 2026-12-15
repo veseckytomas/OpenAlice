@@ -105,14 +105,15 @@ function summarizeOrder(o: OpenOrder, source: string, stringOrderId?: string) {
 }
 
 /**
- * IBKR OCA semantics. `0` is IBKR's unset value and TWS silently ignores a
- * group with type 0, so it is not accepted here; omit the field for the default.
+ * IBKR OCA semantics. `0` is IBKR's unset value and does not link reliably
+ * (documented as ignored, observed linking like 3), so it is not accepted here;
+ * omit the field for the default.
  */
 const ocaTypeSchema = z.preprocess(
   // CLI flags arrive as strings (`--oca-type 1`).
   (value) => (typeof value === 'string' && /^[123]$/.test(value.trim()) ? Number(value.trim()) : value),
   z.union([z.literal(1), z.literal(2), z.literal(3)]),
-).describe('OCA semantics for ocaGroup: 1 = CANCEL_WITH_BLOCK (cancel the siblings, block partial overfill), 2 = REDUCE_WITH_BLOCK (reduce sibling size, block overfill), 3 = REDUCE_NON_BLOCK (reduce sibling size, allow overfill). Omit for the broker default (IBKR: 1).')
+).describe('OCA semantics for ocaGroup: 1 = CANCEL_WITH_BLOCK (cancel the siblings, block partial overfill), 2 = REDUCE_WITH_BLOCK (reduce sibling size, block overfill), 3 = REDUCE_NON_BLOCK (reduce sibling size, allow overfill). Requires ocaGroup. Omit for the broker default (IBKR: 2, which keeps a stop sized to an exit that fills in pieces; 1 cancels the whole stop on the first partial fill).')
 
 const sourceDesc = (required: boolean, extra?: string) => {
   const base = `Account source — matches account id (e.g. "alpaca-paper") or provider (e.g. "alpaca", "ccxt").`
@@ -703,7 +704,7 @@ Optional: attach takeProfit and/or stopLoss for automatic exit orders (they get 
         orderType: z.enum(['MKT', 'LMT', 'STP', 'STP LMT', 'TRAIL', 'TRAIL LIMIT', 'MOC']).optional().describe('New order type'),
         tif: z.enum(['DAY', 'GTC', 'IOC', 'FOK', 'OPG', 'GTD']).optional().describe('New time in force'),
         goodTillDate: z.string().optional().describe('New expiration date'),
-        ocaGroup: z.string().optional().describe('One-Cancels-All group name. NOT revisable on a working order at IBKR: the venue rejects it with error 10327 ("OCA group type revision is not allowed"), and omitting ocaType makes TWS accept the re-place while SILENTLY dropping the group. Recipe instead: place the new leg with ocaGroup set at placement time, then cancel the old protective order and re-place it with the same ocaGroup (order the two steps so protection stays continuous). Kept on the schema for brokers that may support in-place linkage; IBKR refuses it.'),
+        ocaGroup: z.string().optional().describe('One-Cancels-All group name. NOT revisable on a working order at IBKR: the venue rejects it with error 10327 ("OCA group type revision is not allowed"), and omitting ocaType makes TWS accept the re-place while SILENTLY dropping the group. Recipe to link an UNGROUPED order: place the new leg with ocaGroup set at placement time, then cancel the old protective order and re-place it with the same ocaGroup (order the two steps so protection stays continuous). Never cancel a leg that is ALREADY in a group to rearrange it: cancelling one leg cancels its partner too. Revise a paired leg in place (price, quantity, TIF); its group survives the modify. Kept on the schema for brokers that may support in-place linkage; IBKR refuses it.'),
         ocaType: ocaTypeSchema.optional().describe('OCA semantics. Same restriction as ocaGroup: IBKR rejects an OCA revision on a working order (10327). Set it at placement time.'),
         parentId: z.string().optional().describe('Re-parent the order (bracket attachment). Same restriction as ocaGroup: IBKR does not allow re-parenting a working order — cancel and re-place with parentId at placement time.'),
         commitMessage: z.string().optional().describe('Stage AND commit in one step with this message. Push/approval still required.'),

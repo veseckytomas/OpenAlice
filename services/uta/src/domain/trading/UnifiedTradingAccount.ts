@@ -32,7 +32,7 @@ import { projectOrderHistory, projectTradeHistory } from './order-history.js'
 import type { OrderHistoryEntry, TradeHistoryEntry, HistoricalBarsResult } from '@traderalice/uta-protocol'
 import { pnlOf } from './position-math.js'
 import { resolveBarSession } from './bar-session.js'
-import { assertOcaType, parseOrderLinkId } from './oca.js'
+import { assertOcaType, assertPlacementOcaType, parseOrderLinkId } from './oca.js'
 import type {
   Operation,
   AddResult,
@@ -791,7 +791,7 @@ export class UnifiedTradingAccount {
     if (params.outsideRth) order.outsideRth = true
     if (params.parentId != null) order.parentId = parseOrderLinkId(params.parentId, 'placeOrder')
     if (params.ocaGroup != null) order.ocaGroup = params.ocaGroup
-    if (params.ocaType != null) order.ocaType = assertOcaType(params.ocaType)
+    if (params.ocaType != null) order.ocaType = assertPlacementOcaType(params.ocaType, params.ocaGroup)
 
     const tpsl: TpSlParams | undefined =
       (params.takeProfit || params.stopLoss)

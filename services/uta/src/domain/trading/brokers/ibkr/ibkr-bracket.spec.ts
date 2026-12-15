@@ -6,7 +6,7 @@ import {
   applyStandaloneOcaType,
   buildIbkrBracket,
   refuseBracketOcaGroup,
-  IBKR_OCA_CANCEL_WITH_BLOCK,
+  IBKR_DEFAULT_OCA_TYPE,
 } from './ibkr-bracket.js'
 
 function limitBuy(): Order {
@@ -56,7 +56,7 @@ describe('buildIbkrBracket', () => {
     expect(tp!.order.transmit).toBe(false)
     expect(tp!.order.tif).toBe('GTC')
     expect(tp!.order.ocaGroup).toBe('uta-br-10')
-    expect(tp!.order.ocaType).toBe(IBKR_OCA_CANCEL_WITH_BLOCK)
+    expect(tp!.order.ocaType).toBe(IBKR_DEFAULT_OCA_TYPE)
     expect(tp!.order.overridePercentageConstraints).toBe(true)
     expect(tp!.order.totalQuantity.equals(new Decimal(3))).toBe(true)
     expect(tp!.order.goodTillDate).toBe('')
@@ -67,7 +67,7 @@ describe('buildIbkrBracket', () => {
     expect(sl!.order.parentId).toBe(10)
     expect(sl!.order.transmit).toBe(true)
     expect(sl!.order.ocaGroup).toBe(tp!.order.ocaGroup)
-    expect(sl!.order.ocaType).toBe(IBKR_OCA_CANCEL_WITH_BLOCK)
+    expect(sl!.order.ocaType).toBe(IBKR_DEFAULT_OCA_TYPE)
     expect(sl!.order.overridePercentageConstraints).toBe(true)
   })
 
@@ -195,12 +195,12 @@ describe('refuseBracketOcaGroup', () => {
 })
 
 describe('applyStandaloneOcaType', () => {
-  it('defaults ocaType to cancel-with-block when a group is set', () => {
+  it('defaults ocaType to reduce-with-block when a group is set', () => {
     const order = limitBuy()
     order.ocaGroup = 'swing-mu'
     const sent = applyStandaloneOcaType(order)
     expect(sent).not.toBe(order)
-    expect(sent.ocaType).toBe(IBKR_OCA_CANCEL_WITH_BLOCK)
+    expect(sent.ocaType).toBe(2)
     expect(order.ocaType).toBe(0)
   })
 
@@ -212,8 +212,8 @@ describe('applyStandaloneOcaType', () => {
   it('preserves an explicit non-zero ocaType', () => {
     const order = limitBuy()
     order.ocaGroup = 'swing-mu'
-    order.ocaType = 2
+    order.ocaType = 1
     expect(applyStandaloneOcaType(order)).toBe(order)
-    expect(order.ocaType).toBe(2)
+    expect(order.ocaType).toBe(1)
   })
 })

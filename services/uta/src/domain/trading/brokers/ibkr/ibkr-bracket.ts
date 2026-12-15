@@ -8,8 +8,17 @@ import Decimal from 'decimal.js'
 import { Order, UNSET_DECIMAL } from '@traderalice/ibkr'
 import { BrokerError, type PlaceOrderLeg, type TpSlParams } from '../types.js'
 
-/** IBKR ocaType 1 = CANCEL_WITH_BLOCK. */
-export const IBKR_OCA_CANCEL_WITH_BLOCK = 1
+/**
+ * Default IBKR ocaType for protective pairs: 2 = REDUCE_WITH_BLOCK.
+ *
+ * Paper-verified: each partial take-profit fill reduces the paired stop
+ * one-for-one, and a triggering stop pulls its take-profit back before it
+ * executes, so the legs can never both fill. Type 1 (CANCEL_WITH_BLOCK)
+ * cancels the whole stop on the FIRST partial take-profit fill and leaves the
+ * unfilled remainder unprotected; type 3 reduces but does not block, so both
+ * legs can fill. On a single full fill, 1 and 2 behave the same.
+ */
+export const IBKR_DEFAULT_OCA_TYPE = 2
 
 export interface IbkrBracketChild {
   orderId: number
@@ -42,7 +51,7 @@ function applySharedChildFields(
   child.transmit = false
   child.tif = 'GTC'
   child.ocaGroup = ocaGroup
-  child.ocaType = IBKR_OCA_CANCEL_WITH_BLOCK
+  child.ocaType = IBKR_DEFAULT_OCA_TYPE
   child.overridePercentageConstraints = true
   child.totalQuantity = parent.totalQuantity
   // `cashQty` is not forwarded: a notional exit is a different share count
@@ -126,7 +135,9 @@ export function buildIbkrBracket(
 }
 
 /**
- * Same-name OCA with type 0 is ignored by TWS and looks like a second short.
+ * A group left at type 0 is not a reliable link: TWS has been documented to
+ * ignore it, yet a paper run showed it linking like type 3 (reduce without
+ * block), so the legs could both fill. Neither is safe, so 0 becomes the default.
  *
  * The guard is falsiness, not `=== 0`: an `Order` rebuilt from `commit.json`
  * (or any plain object reaching the modify path) can carry `ocaType:
@@ -136,7 +147,7 @@ export function buildIbkrBracket(
 export function applyStandaloneOcaType(order: Order): Order {
   if (order.ocaGroup && !order.ocaType) {
     const clone = cloneOrder(order)
-    clone.ocaType = IBKR_OCA_CANCEL_WITH_BLOCK
+    clone.ocaType = IBKR_DEFAULT_OCA_TYPE
     return clone
   }
   return order

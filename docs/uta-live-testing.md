@@ -256,7 +256,7 @@ tracked orders. Alpaca's held SL leg never appears in the venue's open-orders
 listing (it stays `held` while the TP works): place-time is the ONLY
 moment Alice can learn it exists, so a venue listing diff can NOT recover
 a missed leg. IBKR children do appear (an untriggered stop is
-`PreSubmitted`) and share an OCA group with `ocaType=1`; the parent is not
+`PreSubmitted`) and share an OCA group with `ocaType=2`; the parent is not
 in that group. *Guards: the silent unprotected-position failure (okx,
 ledger lied protected) and its mirror, the naked ledger (alpaca, ledger
 blind to real protection) — both fatal to "trust the log".*

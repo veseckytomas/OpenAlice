@@ -311,7 +311,9 @@ describe('IbkrBroker — native attached TP/SL bracket', () => {
     expect(sl.parentId).toBe(42)
     expect(sl.orderType).toBe('STP')
     expect(tp.ocaGroup).toBe(sl.ocaGroup)
-    expect(tp.ocaType).toBe(1)
+    // Reduce-with-block keeps the stop sized to the unfilled target.
+    expect(tp.ocaType).toBe(2)
+    expect(sl.ocaType).toBe(2)
     expect(order.transmit).toBe(true)
   })
 
@@ -393,7 +395,7 @@ describe('IbkrBroker — native attached TP/SL bracket', () => {
     expect(client.placeOrder).not.toHaveBeenCalled()
   })
 
-  it('defaults ocaType=1 on a standalone order that already has an ocaGroup', async () => {
+  it('defaults ocaType=2 on a standalone order that already has an ocaGroup', async () => {
     const { broker, client } = brokerWithContractIo(recordedContract('aapl-stock'))
     const { contract, order } = stkOrder()
     order.ocaGroup = 'swing-mu'
@@ -406,7 +408,7 @@ describe('IbkrBroker — native attached TP/SL bracket', () => {
     expect(client.placeOrder).toHaveBeenCalledOnce()
     const sent = client.placeOrder.mock.calls[0][2] as Order
     expect(sent.ocaGroup).toBe('swing-mu')
-    expect(sent.ocaType).toBe(1)
+    expect(sent.ocaType).toBe(2)
     expect(order.ocaType).toBe(0)
   })
 
@@ -847,7 +849,10 @@ describe('IbkrBroker — OCA revision and echo verification on modifyOrder', () 
   it('names the cancel-and-re-place recipe in the refusal', async () => {
     const { broker } = brokerWithRestingOrder()
     await expect(broker.modifyOrder('42', { ocaGroup: 'aapl-exit' } as Partial<Order>))
-      .rejects.toThrow(/Cancel this order and re-place it with ocaGroup set at placement time/)
+      .rejects.toThrow(/cancel it and re-place it with ocaGroup set at placement time/)
+    // Cancelling one leg of an existing pair cancels its partner too.
+    await expect(broker.modifyOrder('42', { ocaGroup: 'aapl-exit' } as Partial<Order>))
+      .rejects.toThrow(/already in a group: its partner is cancelled with it/)
   })
 
   it('leaves an unrelated modification free of OCA fields', async () => {
@@ -902,7 +907,7 @@ describe('IbkrBroker — OCA revision and echo verification on modifyOrder', () 
 
     await broker.modifyOrder('42', { lmtPrice: new Decimal('97') })
 
-    expect((client.placeOrder.mock.calls[0][2] as Order).ocaType).toBe(1)
+    expect((client.placeOrder.mock.calls[0][2] as Order).ocaType).toBe(2)
   })
 
   // TWS can accept a re-place and still ignore individual fields.
