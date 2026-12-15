@@ -42,7 +42,7 @@ import {
 } from '../types.js'
 import '../../contract-ext.js'
 import { derivePositionMath } from '../../position-math.js'
-import { RequestBridge } from './request-bridge.js'
+import { RequestBridge, CANCEL_CONFIRMED_STATUSES, CANCEL_ORDER_ANSWER } from './request-bridge.js'
 import { resolveSymbol } from './ibkr-contracts.js'
 import type { IbkrBrokerConfig } from './ibkr-types.js'
 
@@ -546,12 +546,33 @@ export class IbkrBroker implements IBroker {
     try {
       await this._ensureWriteAlive()
       const numericId = parseInt(orderId, 10)
-      const promise = this.bridge.requestOrder(numericId)
+      // A fill that beat the cancel must not resolve it, or the ledger records a
+      // cancelled order over an open position.
+      const promise = this.bridge.requestOrder(numericId, undefined, CANCEL_ORDER_ANSWER)
       this.client.cancelOrder(numericId, orderCancel ?? new OrderCancel())
-      await promise
+      const result = await promise
 
+      const status = result.orderState?.status || 'Cancelled'
       const os = new OrderState()
-      os.status = 'Cancelled'
+      os.status = status
+      if (status === 'PendingCancel') {
+        // Sent but not yet confirmed: the order can still fill, so it stays
+        // pending in the ledger and order sync settles it.
+        return {
+          success: true,
+          orderId,
+          orderState: os,
+          message: `Cancel of order ${orderId} requested; TWS still reports PendingCancel, so it is not confirmed yet.`,
+        }
+      }
+      if (!CANCEL_CONFIRMED_STATUSES.has(status)) {
+        return {
+          success: false,
+          orderId,
+          orderState: os,
+          error: `Cancel of order ${orderId} was not confirmed — TWS reports status ${status}.`,
+        }
+      }
       return { success: true, orderId, orderState: os }
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) }

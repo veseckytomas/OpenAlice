@@ -63,7 +63,10 @@ function brokerWithContractIo(resolvedContract = usdChfContract()): {
     requestSnapshot: vi.fn(async () => ({ last: 0.8, bid: 0.79, ask: 0.81, volume: 1 })),
     requestCurrentTime: vi.fn(async () => 1_784_289_600),
     getNextOrderId: vi.fn(() => 42),
-    requestOrder: vi.fn(async () => ({ orderState: { status: 'Submitted' } })),
+    // Mirrors the bridge: only a cancel-confirming status satisfies a cancel answer.
+    requestOrder: vi.fn(async (_orderId: number, _timeoutMs?: number, answer?: { accepts: (status: string) => boolean }) => ({
+      orderState: { status: answer && !answer.accepts('Submitted') ? 'Cancelled' : 'Submitted' },
+    })),
     markDead: vi.fn(),
   }
   const client = {
@@ -511,6 +514,24 @@ describe('IbkrBroker — dead-connection gate (issue #294)', () => {
     expect(result.error).toMatch(/liveness|connection/i)
     expect(bridge.markDead).toHaveBeenCalledOnce()
     expect(client.placeOrder).not.toHaveBeenCalled()
+  })
+
+  it('reports a cancel that a fill beat as not confirmed', async () => {
+    const { broker, bridge } = brokerWithContractIo(recordedContract('aapl-stock'))
+    bridge.requestOrder.mockImplementation(async () => ({ orderState: { status: 'Filled' } }))
+    const result = await broker.cancelOrder('42')
+    expect(result.success).toBe(false)
+    expect(result.orderState?.status).toBe('Filled')
+    expect(result.error).toMatch(/not confirmed/)
+  })
+
+  it('reports a cancel still PendingCancel as requested, not confirmed', async () => {
+    const { broker, bridge } = brokerWithContractIo(recordedContract('aapl-stock'))
+    bridge.requestOrder.mockImplementation(async () => ({ orderState: { status: 'PendingCancel' } }))
+    const result = await broker.cancelOrder('42')
+    expect(result.success).toBe(true)
+    expect(result.orderState?.status).toBe('PendingCancel')
+    expect(result.message).toMatch(/PendingCancel/)
   })
 
   it('uses the same write probe for modify and cancel', async () => {

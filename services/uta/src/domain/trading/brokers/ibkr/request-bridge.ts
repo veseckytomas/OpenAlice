@@ -40,6 +40,41 @@ const DEFAULT_TIMEOUT_MS = 10_000
 const SNAPSHOT_TIMEOUT_MS = 12_500
 const ACCOUNT_READY_TIMEOUT_MS = 20_000
 
+/**
+ * How long a cancel's `PendingCancel` is parked before it is accepted as the
+ * answer: the cancel was sent but not confirmed, so a `Cancelled` or a fill
+ * that beat the cancel gets the chance to arrive first.
+ */
+const PENDING_CANCEL_GRACE_MS = 3_000
+
+/** Statuses that confirm a cancel took effect at the venue. */
+export const CANCEL_CONFIRMED_STATUSES: ReadonlySet<string> = new Set(['Cancelled', 'ApiCancelled'])
+
+/**
+ * Which callback statuses answer an order request outright, and which are
+ * parked for `PENDING_CANCEL_GRACE_MS` in case a better answer follows.
+ */
+export interface OrderAnswerPolicy {
+  accepts(status: string): boolean
+  parks(status: string): boolean
+}
+
+/**
+ * A cancel must not be completed by a live status, and a fill that beat it
+ * answers as `Filled` so it is never recorded as a cancel.
+ */
+export const CANCEL_ORDER_ANSWER: OrderAnswerPolicy = {
+  accepts: status => CANCEL_CONFIRMED_STATUSES.has(status) || status === 'Filled',
+  parks: status => status === 'PendingCancel',
+}
+
+interface PendingOrderRequest extends PendingRequest<CollectedOpenOrder> {
+  /** Status gating for this request; without one, any openOrder answers it. */
+  answer?: OrderAnswerPolicy
+  /** Deferred parked answer, resolved if nothing better arrives. */
+  hold?: { value: CollectedOpenOrder; timer: ReturnType<typeof setTimeout> }
+}
+
 export class RequestBridge extends DefaultEWrapper {
   // ---- State ----
   private nextReqId_ = 10_000
@@ -56,7 +91,7 @@ export class RequestBridge extends DefaultEWrapper {
   private snapshotResolveOnBidAsk = new Set<number>()
 
   // ---- Mode B: orderId-based pending requests ----
-  private orderPending = new Map<number, PendingRequest<CollectedOpenOrder>>()
+  private orderPending = new Map<number, PendingOrderRequest>()
 
   // ---- Mode C: single-slot collectors ----
   private openOrdersCollector: {
@@ -230,14 +265,21 @@ export class RequestBridge extends DefaultEWrapper {
 
   // ---- Mode B: orderId-based requests ----
 
-  /** Register a pending order request (waits for openOrder callback). */
-  requestOrder(orderId: number, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<CollectedOpenOrder> {
+  /**
+   * Register a pending order request. Without `answer` it waits for the
+   * openOrder callback (placeOrder/modifyOrder); cancels pass
+   * `CANCEL_ORDER_ANSWER` so a fill cannot be mistaken for a cancel.
+   */
+  requestOrder(
+    orderId: number,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    answer?: OrderAnswerPolicy,
+  ): Promise<CollectedOpenOrder> {
     return new Promise<CollectedOpenOrder>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.orderPending.delete(orderId)
-        reject(new BrokerError('NETWORK', `Order ${orderId} timed out after ${timeoutMs}ms`))
+        this.rejectOrderRequest(orderId, new BrokerError('NETWORK', `Order ${orderId} timed out after ${timeoutMs}ms`))
       }, timeoutMs)
-      this.orderPending.set(orderId, { resolve, reject, timer })
+      this.orderPending.set(orderId, { resolve, reject, timer, answer })
     })
   }
 
@@ -382,6 +424,7 @@ export class RequestBridge extends DefaultEWrapper {
     const entry = this.orderPending.get(orderId)
     if (!entry) return
     clearTimeout(entry.timer)
+    if (entry.hold) clearTimeout(entry.hold.timer)
     this.orderPending.delete(orderId)
     entry.resolve(value)
   }
@@ -390,8 +433,28 @@ export class RequestBridge extends DefaultEWrapper {
     const entry = this.orderPending.get(orderId)
     if (!entry) return
     clearTimeout(entry.timer)
+    if (entry.hold) clearTimeout(entry.hold.timer)
     this.orderPending.delete(orderId)
     entry.reject(error)
+  }
+
+  /**
+   * Routes a status to a request that gates on it. A parked status waits out
+   * its grace window so a better status can win; the first one keeps its window.
+   */
+  private answerOrderRequest(orderId: number, answer: OrderAnswerPolicy, value: CollectedOpenOrder): void {
+    const entry = this.orderPending.get(orderId)
+    if (!entry) return
+    const status = value.orderState.status
+    if (answer.accepts(status)) {
+      this.resolveOrderRequest(orderId, value)
+      return
+    }
+    if (!answer.parks(status) || entry.hold) return
+    entry.hold = {
+      value,
+      timer: setTimeout(() => this.resolveOrderRequest(orderId, value), PENDING_CANCEL_GRACE_MS),
+    }
   }
 
   private rejectAll(error: Error): void {
@@ -406,6 +469,7 @@ export class RequestBridge extends DefaultEWrapper {
 
     for (const [, entry] of this.orderPending) {
       clearTimeout(entry.timer)
+      if (entry.hold) clearTimeout(entry.hold.timer)
       entry.reject(error)
     }
     this.orderPending.clear()
@@ -738,8 +802,11 @@ export class RequestBridge extends DefaultEWrapper {
   override openOrder(orderId: number, contract: Contract, order: Order, orderState: OrderState): void {
     const collected: CollectedOpenOrder = { contract, order, orderState }
 
-    // Route to pending order request (placeOrder/modifyOrder)
-    if (this.orderPending.has(orderId)) {
+    // Route to pending order request (placeOrder/modifyOrder answer on any status)
+    const answer = this.orderPending.get(orderId)?.answer
+    if (answer) {
+      this.answerOrderRequest(orderId, answer, collected)
+    } else if (this.orderPending.has(orderId)) {
       this.resolveOrderRequest(orderId, collected)
     }
 
@@ -765,15 +832,15 @@ export class RequestBridge extends DefaultEWrapper {
       this.fillData_.set(orderId, { filled, avgFillPrice })
     }
 
-    // For cancel requests, we wait for status 'Cancelled'
-    if (this.orderPending.has(orderId) && status === 'Cancelled') {
-      const os = new OrderStateClass()
-      os.status = 'Cancelled'
-      this.resolveOrderRequest(orderId, {
-        contract: new ContractClass(),
-        order: new OrderClass(),
-        orderState: os,
-      })
+    const entry = this.orderPending.get(orderId)
+    if (!entry || (!entry.answer && status !== 'Cancelled')) return
+    const os = new OrderStateClass()
+    os.status = status
+    const value = { contract: new ContractClass(), order: new OrderClass(), orderState: os }
+    if (entry.answer) {
+      this.answerOrderRequest(orderId, entry.answer, value)
+    } else {
+      this.resolveOrderRequest(orderId, value)
     }
   }
 
