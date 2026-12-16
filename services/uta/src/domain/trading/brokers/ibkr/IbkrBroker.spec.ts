@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import Decimal from 'decimal.js'
-import { Contract, Order, UNSET_DECIMAL } from '@traderalice/ibkr'
+import { Contract, Order, OrderState, UNSET_DECIMAL } from '@traderalice/ibkr'
 import { IbkrBroker } from './IbkrBroker.js'
+import { RequestBridge } from './request-bridge.js'
 import { buildHistoricalRequest } from './ibkr-historical.js'
 import type { BarParams } from '../types.js'
 import contractCorpus from './__fixtures__/contract-resolution.v1.json'
@@ -52,6 +53,7 @@ function brokerWithContractIo(resolvedContract = usdChfContract()): {
     requestHistoricalBars: ReturnType<typeof vi.fn>
     getNextOrderId: ReturnType<typeof vi.fn>
     lastInboundAt: number
+    lastRoundTripAt: number
     requestOrder: ReturnType<typeof vi.fn>
     markDead: ReturnType<typeof vi.fn>
   }
@@ -81,6 +83,7 @@ function brokerWithContractIo(resolvedContract = usdChfContract()): {
     })),
     markDead: vi.fn(),
     lastInboundAt: 0,
+    lastRoundTripAt: 0,
   }
   const client = {
     isConnected: vi.fn(() => true),
@@ -690,6 +693,99 @@ describe('IbkrBroker — dead-connection gate (issue #294)', () => {
     expect(bridge.requestCurrentTime).toHaveBeenCalledTimes(2)
     expect(client.placeOrder).toHaveBeenCalledOnce()
     expect(client.cancelOrder).toHaveBeenCalledOnce()
+  })
+})
+
+/**
+ * A real RequestBridge behind a scripted gateway. Like IB Gateway (Spike B,
+ * #20), the gateway never answers a reqCurrentTime that arrives within
+ * `dropProbeWithinMs` of an order ack.
+ */
+function brokerOnScriptedGateway(opts: { dropProbeWithinMs?: number } = {}) {
+  const dropWithin = opts.dropProbeWithinMs ?? 1_000
+  const broker = new IbkrBroker({ id: 'ibkr-test', host: '127.0.0.1', port: 7497, clientId: 91 })
+  const bridge = new RequestBridge()
+  const markDead = vi.spyOn(bridge, 'markDead')
+  let lastAckAt = -Infinity
+  const probes: { at: number; sinceAck: number; dropped: boolean }[] = []
+  let dropNextProbe = false
+  const client = {
+    isConnected: vi.fn(() => true),
+    placeOrder: vi.fn((orderId: number, contract: Contract, order: Order) => {
+      queueMicrotask(() => {
+        lastAckAt = Date.now()
+        const state = new OrderState()
+        state.status = 'Submitted'
+        bridge.openOrder(orderId, contract, order, state)
+      })
+    }),
+    cancelOrder: vi.fn(),
+    reqCurrentTime: vi.fn(() => {
+      const sinceAck = Date.now() - lastAckAt
+      const dropped = dropNextProbe || sinceAck < dropWithin
+      dropNextProbe = false
+      probes.push({ at: Date.now(), sinceAck, dropped })
+      if (!dropped) queueMicrotask(() => bridge.currentTime(Math.floor(Date.now() / 1000)))
+    }),
+  }
+  bridge.setClient(client as never)
+  ;(broker as unknown as { bridge: unknown }).bridge = bridge
+  ;(broker as unknown as { client: unknown }).client = client
+  return { broker, bridge, client, markDead, probes, dropNextProbe: () => { dropNextProbe = true } }
+}
+
+/** Advance fake time in small steps until `promise` settles (60s cap). */
+async function settleWithFakeTime<T>(promise: Promise<T>): Promise<T> {
+  let settled = false
+  promise.then(() => { settled = true }, () => { settled = true })
+  for (let waited = 0; !settled && waited < 60_000; waited += 10) {
+    await vi.advanceTimersByTimeAsync(10)
+  }
+  return promise
+}
+
+describe('IbkrBroker — write probe after a fresh round trip', () => {
+  it('skips the write probe when a reply to a sent request arrived under 2s ago', async () => {
+    const { broker, bridge, client } = brokerWithContractIo(recordedContract('aapl-stock'))
+    bridge.lastRoundTripAt = Date.now() - 500
+    const { contract, order } = stkOrder()
+
+    await expect(broker.placeOrder(contract, order)).resolves.toMatchObject({ success: true })
+
+    expect(bridge.requestCurrentTime).not.toHaveBeenCalled()
+    expect(client.placeOrder).toHaveBeenCalledOnce()
+  })
+
+  it('still probes when only unsolicited inbound traffic is fresh', async () => {
+    const { broker, bridge, client } = brokerWithContractIo(recordedContract('aapl-stock'))
+    bridge.lastInboundAt = Date.now()
+    bridge.lastRoundTripAt = Date.now() - 2_500
+    const { contract, order } = stkOrder()
+
+    await expect(broker.placeOrder(contract, order)).resolves.toMatchObject({ success: true })
+
+    expect(bridge.requestCurrentTime).toHaveBeenCalledOnce()
+    expect(client.placeOrder).toHaveBeenCalledOnce()
+  })
+
+  it('places every operation of a multi-order push on a gateway that drops a probe sent right after an ack', async () => {
+    vi.useFakeTimers()
+    try {
+      const { broker, client, markDead, probes } = brokerOnScriptedGateway()
+      const results = []
+      // Each operation starts as soon as the previous one settles, as in a push.
+      for (let leg = 0; leg < 6; leg++) {
+        const { contract, order } = stkOrder()
+        results.push(await settleWithFakeTime(broker.placeOrder(contract, order)))
+      }
+
+      expect(results.map(r => r.success)).toEqual([true, true, true, true, true, true])
+      expect(client.placeOrder).toHaveBeenCalledTimes(6)
+      expect(markDead).not.toHaveBeenCalled()
+      expect(probes.filter(p => p.sinceAck < 2_000)).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

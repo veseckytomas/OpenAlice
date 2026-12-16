@@ -151,6 +151,7 @@ export class RequestBridge extends DefaultEWrapper {
 
   // ---- Inbound activity ----
   private lastInboundAt_ = 0
+  private lastRoundTripAt_ = 0
 
   private connectionStateListener: ((event: BrokerConnectionStateEvent) => void) | null = null
 
@@ -193,6 +194,7 @@ export class RequestBridge extends DefaultEWrapper {
     this.client_ = client
     this.sawNextValidId_ = false
     this.sawManagedAccounts_ = false
+    this.lastRoundTripAt_ = 0
     this.clearCurrentTimeCredits()
 
     if (this.connectReject) {
@@ -486,9 +488,23 @@ export class RequestBridge extends DefaultEWrapper {
     this.lastInboundAt_ = Date.now()
   }
 
+  /**
+   * Wall-clock (Date.now) reading of the last reply to a request this bridge
+   * sent, or 0 when this connection has not answered one. Unlike
+   * `lastInboundAt`, unsolicited pushes (account updates, ticks, status of an
+   * order nobody awaits) never move it, because they do not prove the socket
+   * still accepts requests.
+   */
+  get lastRoundTripAt(): number { return this.lastRoundTripAt_ }
+
+  private noteRoundTrip(): void {
+    this.lastRoundTripAt_ = Date.now()
+  }
+
   private resolveRequest(reqId: number, value: unknown): void {
     const entry = this.pending.get(reqId)
     if (!entry) return
+    this.noteRoundTrip()
     clearTimeout(entry.timer)
     this.pending.delete(reqId)
     this.collectors.delete(reqId)
@@ -500,6 +516,7 @@ export class RequestBridge extends DefaultEWrapper {
   private rejectRequest(reqId: number, error: Error): void {
     const entry = this.pending.get(reqId)
     if (!entry) return
+    this.noteRoundTrip()
     clearTimeout(entry.timer)
     this.pending.delete(reqId)
     this.collectors.delete(reqId)
@@ -531,6 +548,7 @@ export class RequestBridge extends DefaultEWrapper {
   }
 
   private rejectOrderRequest(orderId: number, error: Error): void {
+    if (this.orderPending.has(orderId)) this.noteRoundTrip()
     this.clearOrderPending(orderId)?.reject(error)
   }
 
@@ -542,6 +560,7 @@ export class RequestBridge extends DefaultEWrapper {
   private answerOrderRequest(orderId: number, value: CollectedOpenOrder): void {
     const entry = this.orderPending.get(orderId)
     if (!entry) return
+    this.noteRoundTrip()
     if (entry.accepts(value.orderState.status)) {
       this.resolveOrderRequest(orderId, value)
       return
@@ -642,6 +661,7 @@ export class RequestBridge extends DefaultEWrapper {
   private connectionDead_ = false
   get connectionDead(): boolean { return this.connectionDead_ }
   markDead(error = 'Connection to TWS/Gateway lost'): void {
+    this.lastRoundTripAt_ = 0
     if (this.connectionDead_) return
     this.connectionDead_ = true
     this.connectionStateListener?.({ state: 'dead', error })
@@ -969,6 +989,7 @@ export class RequestBridge extends DefaultEWrapper {
   override openOrderEnd(): void {
     const batch = this.openOrdersBatch
     if (!batch) return
+    this.noteRoundTrip()
     this.openOrdersBatch = null
     this.settleOrderBatch(batch)
   }
@@ -982,6 +1003,7 @@ export class RequestBridge extends DefaultEWrapper {
   override completedOrdersEnd(): void {
     const batch = this.completedOrdersBatch
     if (!batch) return
+    this.noteRoundTrip()
     this.completedOrdersBatch = null
     this.settleOrderBatch(batch)
   }
@@ -990,6 +1012,8 @@ export class RequestBridge extends DefaultEWrapper {
 
   override currentTime(time: number): void {
     this.noteInbound()
+    // currentTime is never pushed unsolicited, so any reply is a round trip.
+    this.noteRoundTrip()
     // Handing a reply owed to an abandoned probe to the next one would report
     // a stale timestamp as fresh liveness evidence.
     const credit = this.currentTimeExpired_.shift()
