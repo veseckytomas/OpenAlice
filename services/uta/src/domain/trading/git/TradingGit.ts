@@ -35,6 +35,10 @@ import { getOperationSymbol } from './types.js'
  *  symbol-level price simulation (they share the underlying's symbol). */
 const DERIVATIVE_SECTYPES = new Set(['OPT', 'FOP', 'WAR', 'IOPT', 'BAG'])
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 function generateCommitHash(content: object): CommitHash {
   const hash = createHash('sha256')
     .update(JSON.stringify(content))
@@ -149,7 +153,7 @@ export class TradingGit implements ITradingGit {
           action: op.action,
           success: false,
           status: 'rejected',
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage(error),
         })
       }
     }
@@ -163,7 +167,7 @@ export class TradingGit implements ITradingGit {
     try {
       stateAfter = await this.config.getGitState()
     } catch (error) {
-      stateError = error instanceof Error ? error.message : String(error)
+      stateError = errorMessage(error)
       stateAfter = this.lastKnownState()
     }
 
@@ -174,6 +178,7 @@ export class TradingGit implements ITradingGit {
       operations,
       results,
       stateAfter,
+      ...(stateError !== undefined && { stateError }),
       timestamp: new Date().toISOString(),
       round: this.currentRound,
     }
