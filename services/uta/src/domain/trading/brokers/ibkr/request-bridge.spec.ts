@@ -663,3 +663,80 @@ describe('RequestBridge — connect readiness (empty account list)', () => {
     }
   })
 })
+
+describe('RequestBridge — last round trip', () => {
+  function submitted(): OrderState {
+    const s = new OrderState()
+    s.status = 'Submitted'
+    return s
+  }
+
+  it('stamps the round trip when an order ack answers a pending order request', async () => {
+    vi.useFakeTimers()
+    try {
+      const b = new RequestBridge()
+      vi.setSystemTime(1_000_000)
+      const placed = b.requestOrder(42)
+      vi.setSystemTime(1_000_250)
+      b.openOrder(42, new Contract(), new Order(), submitted())
+      await placed
+
+      expect(b.lastRoundTripAt).toBe(1_000_250)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stamps the round trip on a request-id reply and on a currentTime reply', async () => {
+    vi.useFakeTimers()
+    try {
+      const b = new RequestBridge()
+      b.setClient({ reqCurrentTime: vi.fn() } as never)
+
+      vi.setSystemTime(2_000_000)
+      const details = b.requestCollector(17)
+      b.contractDetailsEnd(17)
+      await details
+      expect(b.lastRoundTripAt).toBe(2_000_000)
+
+      vi.setSystemTime(2_000_500)
+      const probe = b.requestCurrentTime(3_000)
+      b.currentTime(1_784_289_600)
+      await probe
+      expect(b.lastRoundTripAt).toBe(2_000_500)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not count unsolicited inbound traffic as a round trip', () => {
+    vi.useFakeTimers()
+    try {
+      const b = new RequestBridge()
+      vi.setSystemTime(3_000_000)
+      b.updateAccountValue('NetLiquidation', '1000', 'USD', 'DU1')
+      b.accountDownloadEnd('DU1')
+      b.tickPrice(99, TickTypeEnum.BID, 1, {} as never)
+      // An order status push for an order nobody is waiting on.
+      b.orderStatus(77, 'Submitted', new Decimal(0), new Decimal(1), 0, 0, 0, 0, 0, '', 0)
+      b.openOrder(77, new Contract(), new Order(), submitted())
+
+      expect(b.lastInboundAt).toBe(3_000_000)
+      expect(b.lastRoundTripAt).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('forgets the round trip once the connection is marked dead', async () => {
+    const b = new RequestBridge()
+    const placed = b.requestOrder(42)
+    b.openOrder(42, new Contract(), new Order(), submitted())
+    await placed
+    expect(b.lastRoundTripAt).toBeGreaterThan(0)
+
+    b.markDead()
+
+    expect(b.lastRoundTripAt).toBe(0)
+  })
+})

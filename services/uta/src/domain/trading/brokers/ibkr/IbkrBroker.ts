@@ -62,6 +62,10 @@ import type { IbkrBrokerConfig } from './ibkr-types.js'
 // IB Gateway can defer a currentTime reply well past a second under its own
 // load, so the probe is a coarse failure detector, not a latency assertion.
 const WRITE_LIVENESS_TIMEOUT_MS = 10_000
+// A reply to a request sent within this window already proves the socket
+// round-trips, so the write skips its probe. IB Gateway drops a currentTime
+// sent right after an order ack, which a multi-order push always hits.
+const WRITE_PROBE_SKIP_AFTER_ROUND_TRIP_MS = 2_000
 const HEARTBEAT_INTERVAL_MS = 45_000
 const HEARTBEAT_PROBE_TIMEOUT_MS = 15_000
 const HEARTBEAT_MISS_THRESHOLD = 2
@@ -252,9 +256,11 @@ export class IbkrBroker implements IBroker {
 
   /** Confirm liveness on the same ordered socket immediately before a broker
    * write. The 45s heartbeat is sufficient for stale-read containment but
-   * leaves a blind window that is unacceptable for place/modify/cancel. */
+   * leaves a blind window that is unacceptable for place/modify/cancel. A
+   * reply to a request sent in the last 2s is that proof already. */
   private async _ensureWriteAlive(): Promise<void> {
     this._ensureAlive()
+    if (Date.now() - this.bridge.lastRoundTripAt < WRITE_PROBE_SKIP_AFTER_ROUND_TRIP_MS) return
     try {
       await this.bridge.requestCurrentTime(WRITE_LIVENESS_TIMEOUT_MS)
       this.heartbeatMisses_ = 0
