@@ -97,6 +97,9 @@ export interface GitCommit {
   operations: Operation[]
   results: OperationResult[]
   stateAfter: GitState
+  /** Set when the post-push state read failed: `stateAfter` is then the last
+   *  known snapshot (or an empty one), not the state after this commit. */
+  stateError?: string
   timestamp: string
   round?: number
 }
@@ -123,8 +126,7 @@ export interface PushResult {
   submitted: OperationResult[]
   rejected: OperationResult[]
   /** Set when the post-push state read failed. The commit is still recorded
-   *  with each operation's real result; its `stateAfter` is the last known
-   *  snapshot rather than a fresh one. */
+   *  with each operation's real result and carries the same `stateError`. */
   stateError?: string
 }
 

@@ -421,7 +421,7 @@ describe('TradingGit', () => {
       })
     }
 
-    async function pushTwo(g: TradingGit) {
+    async function pushStopThenDroppedBuy(g: TradingGit) {
       g.add(sellOp())
       g.add(buyOp())
       g.commit('exit plan')
@@ -431,7 +431,7 @@ describe('TradingGit', () => {
     it('records the accepted order and the failed one when the state read throws', async () => {
       const g = new TradingGit(partialConfig())
 
-      const result = await pushTwo(g)
+      const result = await pushStopThenDroppedBuy(g)
 
       expect(result.submitted).toEqual([expect.objectContaining({ orderId: 'stp-1', success: true })])
       expect(result.rejected).toEqual([expect.objectContaining({ success: false, status: 'rejected' })])
@@ -448,7 +448,7 @@ describe('TradingGit', () => {
     it('clears the pending commit so it cannot be pushed again', async () => {
       const g = new TradingGit(partialConfig())
 
-      const result = await pushTwo(g)
+      const result = await pushStopThenDroppedBuy(g)
 
       expect(g.status()).toMatchObject({ staged: [], pendingHash: null, pendingMessage: null, head: result.hash })
       await expect(g.push(result.hash)).rejects.toThrow('Nothing to push')
@@ -458,7 +458,7 @@ describe('TradingGit', () => {
       const onCommit = vi.fn()
       const g = new TradingGit(partialConfig({ onCommit }))
 
-      const result = await pushTwo(g)
+      const result = await pushStopThenDroppedBuy(g)
 
       expect(onCommit).toHaveBeenCalledTimes(1)
       expect(onCommit.mock.calls[0][0].head).toBe(result.hash)
@@ -467,9 +467,18 @@ describe('TradingGit', () => {
     it('reports the failed state read on the push result', async () => {
       const g = new TradingGit(partialConfig())
 
-      const result = await pushTwo(g)
+      const result = await pushStopThenDroppedBuy(g)
 
       expect(result.stateError).toBe('Account "paper" is offline and reconnecting.')
+    })
+
+    it('marks the stored commit so its snapshot is known to be stale, across a restore', async () => {
+      const g = new TradingGit(partialConfig())
+
+      const result = await pushStopThenDroppedBuy(g)
+      const restored = TradingGit.restore(g.exportState(), makeConfig())
+
+      expect(restored.show(result.hash)!.stateError).toBe('Account "paper" is offline and reconnecting.')
     })
 
     it('keeps the last known state as the commit snapshot', async () => {
@@ -496,6 +505,7 @@ describe('TradingGit', () => {
       const result = await git.push(git.status().pendingHash!)
 
       expect(result.stateError).toBeUndefined()
+      expect(git.show(result.hash)).not.toHaveProperty('stateError')
       expect(git.show(result.hash)!.stateAfter).toEqual(makeGitState())
     })
   })

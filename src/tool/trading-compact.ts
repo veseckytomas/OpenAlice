@@ -234,6 +234,7 @@ export function compactCommit(commit: unknown): AnyRec {
       positionCount: Array.isArray(state['positions']) ? state['positions'].length : 0,
       pendingOrderCount: Array.isArray(state['pendingOrders']) ? state['pendingOrders'].length : 0,
     },
+    ...(typeof k['stateError'] === 'string' && { stateError: k['stateError'] }),
   }
 }
 
