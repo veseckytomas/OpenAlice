@@ -242,6 +242,39 @@ describe('UTA — operation dispatch', () => {
 
       expect(result.rejected).toHaveLength(1)
     })
+
+    it('keeps tracking an accepted order when the broker drops part-way through the push', async () => {
+      const stop = new Order()
+      stop.action = 'SELL'
+      stop.orderType = 'STP'
+      stop.totalQuantity = new Decimal(10)
+      stop.auxPrice = new Decimal(140)
+      stop.tif = 'GTC'
+      const target = new Order()
+      target.action = 'SELL'
+      target.orderType = 'LMT'
+      target.totalQuantity = new Decimal(10)
+      target.lmtPrice = new Decimal(170)
+      target.tif = 'GTC'
+      const dropped = new Error('connection lost')
+      const realPlace = broker.placeOrder.bind(broker)
+      vi.spyOn(broker, 'placeOrder')
+        .mockImplementationOnce(realPlace)
+        .mockRejectedValueOnce(dropped)
+      vi.spyOn(broker, 'getAccount').mockRejectedValue(dropped)
+
+      uta.git.add({ action: 'placeOrder', contract: makeContract({ symbol: 'AAPL' }), order: stop })
+      uta.git.add({ action: 'placeOrder', contract: makeContract({ symbol: 'AAPL' }), order: target })
+      uta.git.commit('exit plan AAPL')
+      const result = await uta.push(uta.status().pendingHash!)
+
+      const stopId = result.submitted[0]?.orderId
+      expect(stopId).toBeDefined()
+      expect(result.rejected).toEqual([expect.objectContaining({ success: false, error: 'connection lost' })])
+      expect(result.stateError).toBe('connection lost')
+      expect(uta.getPendingOrderIds().map((p) => p.orderId)).toEqual([stopId])
+      expect(uta.status()).toMatchObject({ staged: [], pendingHash: null, head: result.hash })
+    })
   })
 
   describe('closePosition', () => {

@@ -405,6 +405,101 @@ describe('TradingGit', () => {
     })
   })
 
+  // ==================== push: broker lost mid-push ====================
+
+  describe('push when the broker is lost part-way', () => {
+    // A broker that accepts op 1, then drops: op 2 and the post-push state
+    // read both fail with the UTA's offline error.
+    function partialConfig(overrides: Partial<TradingGitConfig> = {}): TradingGitConfig {
+      const offline = new Error('Account "paper" is offline and reconnecting.')
+      return makeConfig({
+        executeOperation: vi.fn()
+          .mockResolvedValueOnce({ success: true, orderId: 'stp-1' })
+          .mockRejectedValueOnce(offline),
+        getGitState: vi.fn().mockRejectedValue(offline),
+        ...overrides,
+      })
+    }
+
+    async function pushTwo(g: TradingGit) {
+      g.add(sellOp())
+      g.add(buyOp())
+      g.commit('exit plan')
+      return g.push(g.status().pendingHash!)
+    }
+
+    it('records the accepted order and the failed one when the state read throws', async () => {
+      const g = new TradingGit(partialConfig())
+
+      const result = await pushTwo(g)
+
+      expect(result.submitted).toEqual([expect.objectContaining({ orderId: 'stp-1', success: true })])
+      expect(result.rejected).toEqual([expect.objectContaining({ success: false, status: 'rejected' })])
+      const commit = g.show(result.hash)!
+      expect(commit.results.map((r) => [r.orderId, r.status])).toEqual([
+        ['stp-1', 'submitted'],
+        [undefined, 'rejected'],
+      ])
+      expect(g.getPendingOrderIds()).toEqual([
+        expect.objectContaining({ orderId: 'stp-1', symbol: 'AAPL' }),
+      ])
+    })
+
+    it('clears the pending commit so it cannot be pushed again', async () => {
+      const g = new TradingGit(partialConfig())
+
+      const result = await pushTwo(g)
+
+      expect(g.status()).toMatchObject({ staged: [], pendingHash: null, pendingMessage: null, head: result.hash })
+      await expect(g.push(result.hash)).rejects.toThrow('Nothing to push')
+    })
+
+    it('persists the commit through onCommit', async () => {
+      const onCommit = vi.fn()
+      const g = new TradingGit(partialConfig({ onCommit }))
+
+      const result = await pushTwo(g)
+
+      expect(onCommit).toHaveBeenCalledTimes(1)
+      expect(onCommit.mock.calls[0][0].head).toBe(result.hash)
+    })
+
+    it('reports the failed state read on the push result', async () => {
+      const g = new TradingGit(partialConfig())
+
+      const result = await pushTwo(g)
+
+      expect(result.stateError).toBe('Account "paper" is offline and reconnecting.')
+    })
+
+    it('keeps the last known state as the commit snapshot', async () => {
+      const known = makeGitState({ netLiquidation: '42000' })
+      const getGitState = vi.fn()
+        .mockResolvedValueOnce(known)
+        .mockRejectedValue(new Error('offline'))
+      const g = new TradingGit(makeConfig({ getGitState }))
+      g.add(buyOp())
+      g.commit('first')
+      await g.push(g.status().pendingHash!)
+
+      g.add(buyOp())
+      g.commit('second')
+      const result = await g.push(g.status().pendingHash!)
+
+      expect(g.show(result.hash)!.stateAfter).toEqual(known)
+    })
+
+    it('leaves a fully successful push without a state error', async () => {
+      git.add(buyOp())
+      git.commit('Buy AAPL')
+
+      const result = await git.push(git.status().pendingHash!)
+
+      expect(result.stateError).toBeUndefined()
+      expect(git.show(result.hash)!.stateAfter).toEqual(makeGitState())
+    })
+  })
+
   // ==================== log ====================
 
   describe('log', () => {

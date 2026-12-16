@@ -208,6 +208,7 @@ export function compactPushResult(r: unknown): AnyRec {
     operationCount: k['operationCount'],
     submitted: Array.isArray(k['submitted']) ? k['submitted'].map(compactResult) : [],
     rejected: Array.isArray(k['rejected']) ? k['rejected'].map(compactResult) : [],
+    ...(typeof k['stateError'] === 'string' && { stateError: k['stateError'] }),
   }
 }
 
