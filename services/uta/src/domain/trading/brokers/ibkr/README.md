@@ -114,7 +114,8 @@ Known-dead transport state reaches UTA through an explicit connection-state list
 1. `connectionClosed()`, connectivity error 1100, or a failed 45-second heartbeat marks the bridge dead.
 2. UTA moves directly to `offline` and starts recovery instead of waiting for passive cached-read failures.
 3. Error 1101/1102 nudges recovery immediately but does not mark the account alive; reconnect plus a private account read must still pass.
-4. Place/modify/cancel performs a coalesced `reqCurrentTime` round-trip on the same socket immediately before transmission. A timeout marks the bridge dead and no order bytes are sent.
+4. Place/modify/cancel performs a `reqCurrentTime` liveness probe on the same socket immediately before transmission, unless a reply to a request sent on this connection arrived under 2 seconds ago (`lastRoundTripAt`; unsolicited pushes do not count). IB Gateway drops a `reqCurrentTime` sent right after an order ack, so without the skip every multi-order push would probe into that window. A missed probe is retried once; a second miss marks the bridge dead and no order bytes are sent.
+5. `currentTime` carries no request id, so the bridge keeps the replies it is owed in send order. A liveness probe (write probe, heartbeat) resolves on any reply that arrives while it waits. A server-time read (`getMarketClock`) resolves only on its own reply in send order, and a reply still owed to an expired request is discarded for up to 30 seconds rather than handed to it as a fresh timestamp.
 
 ## Bracket orders (attached TP/SL)
 

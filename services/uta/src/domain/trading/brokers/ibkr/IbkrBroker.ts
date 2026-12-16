@@ -262,7 +262,7 @@ export class IbkrBroker implements IBroker {
     this._ensureAlive()
     if (Date.now() - this.bridge.lastRoundTripAt < WRITE_PROBE_SKIP_AFTER_ROUND_TRIP_MS) return
     try {
-      await this.bridge.requestCurrentTime(WRITE_LIVENESS_TIMEOUT_MS)
+      await this.bridge.requestCurrentTime(WRITE_LIVENESS_TIMEOUT_MS, 'liveness')
       this.heartbeatMisses_ = 0
       this.heartbeatExemptions_ = 0
       this._ensureAlive()
@@ -272,7 +272,7 @@ export class IbkrBroker implements IBroker {
       // report the socket's own verdict alongside the probe error.
       const socketHealthy = this.client.isConnected?.() ?? true
       try {
-        await this.bridge.requestCurrentTime(WRITE_LIVENESS_TIMEOUT_MS)
+        await this.bridge.requestCurrentTime(WRITE_LIVENESS_TIMEOUT_MS, 'liveness')
         this.heartbeatMisses_ = 0
         this.heartbeatExemptions_ = 0
         this._ensureAlive()
@@ -304,7 +304,7 @@ export class IbkrBroker implements IBroker {
     this.heartbeatTimer_ = setInterval(() => {
       if (this.bridge.connectionDead) return
       const startedAt = Date.now()
-      this.bridge.requestCurrentTime(HEARTBEAT_PROBE_TIMEOUT_MS).then(
+      this.bridge.requestCurrentTime(HEARTBEAT_PROBE_TIMEOUT_MS, 'liveness').then(
         () => { this.heartbeatMisses_ = 0; this.heartbeatExemptions_ = 0 },
         (err: unknown) => {
           const cause = err instanceof Error ? err.message : String(err)
@@ -1118,7 +1118,7 @@ export class IbkrBroker implements IBroker {
     // For now, use local time with NYSE schedule as a baseline.
     let now: Date
     try {
-      const serverTime = await this.bridge.requestCurrentTime(3000)
+      const serverTime = await this.bridge.requestCurrentTime(3000, 'serverTime')
       now = new Date(serverTime * 1000)
     } catch {
       now = new Date()

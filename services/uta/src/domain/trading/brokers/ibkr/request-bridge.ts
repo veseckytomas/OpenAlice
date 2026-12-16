@@ -48,16 +48,32 @@ interface OrderBatch {
   waiters: OrderBatchWaiter[]
 }
 
-interface CurrentTimeWaiter {
-  resolve: (time: number) => void
-  reject: (err: Error) => void
-  timer: ReturnType<typeof setTimeout>
+/**
+ * Why a currentTime request is sent. A `liveness` probe only needs proof that
+ * the socket still answers, so any reply will do. A `serverTime` read needs
+ * its own reply's timestamp, never one owed to an earlier request.
+ */
+export type CurrentTimePurpose = 'liveness' | 'serverTime'
+
+/**
+ * One reply the gateway owes, in send order. `waiter` is set while a caller
+ * still waits for it; once the caller gave up or was answered by another
+ * request's reply, `expiry` drops the entry after the grace window.
+ */
+interface OwedCurrentTime {
+  purpose: CurrentTimePurpose
+  waiter: {
+    resolve: (time: number) => void
+    reject: (err: Error) => void
+    timer: ReturnType<typeof setTimeout>
+  } | null
+  expiry: ReturnType<typeof setTimeout> | null
 }
 
 /**
- * How long a reply is still assumed to belong to an already-expired currentTime
- * probe. Past this window the credit is dropped, or a reply the gateway never
- * sends starves every later probe.
+ * How long a reply is still assumed to be owed to a request nobody waits on
+ * any more. Past this window the entry is dropped, or a reply the gateway
+ * never sends starves every later server-time read.
  */
 const CURRENT_TIME_REPLY_GRACE_MS = 30_000
 
@@ -163,13 +179,12 @@ export class RequestBridge extends DefaultEWrapper {
   private sawNextValidId_ = false
   private sawManagedAccounts_ = false
 
-  // ---- Current time probes (FIFO) ----
-  // currentTime carries no request id, so replies are matched to probes in
-  // send order. Each probe owns its deadline; replies owed to already-expired
-  // probes are discarded instead of resolving a later probe with a stale
-  // timestamp.
-  private currentTimeWaiters: CurrentTimeWaiter[] = []
-  private currentTimeExpired_: ReturnType<typeof setTimeout>[] = []
+  // ---- Current time requests (FIFO) ----
+  // currentTime carries no request id, so each reply is matched to the oldest
+  // owed reply in send order. Each request owns its deadline; a reply owed to
+  // an expired request is discarded instead of resolving a later server-time
+  // read with a stale timestamp. Liveness probes resolve on any reply.
+  private currentTimeOwed_: OwedCurrentTime[] = []
 
   // ---- Inbound activity ----
   private lastInboundAt_ = 0
@@ -217,7 +232,7 @@ export class RequestBridge extends DefaultEWrapper {
     this.sawNextValidId_ = false
     this.sawManagedAccounts_ = false
     this.lastRoundTripAt_ = 0
-    this.clearCurrentTimeCredits()
+    this.dropAbandonedCurrentTimeReplies()
 
     if (this.connectReject) {
       this.rejectConnect(new BrokerError('NETWORK', 'Previous TWS/Gateway connection attempt was superseded'))
@@ -419,35 +434,39 @@ export class RequestBridge extends DefaultEWrapper {
     return this.fillData_.get(orderId)
   }
 
-  /** Request current TWS server time. */
-  requestCurrentTime(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<number> {
+  /**
+   * Request TWS server time. A `liveness` probe resolves on the first reply
+   * that arrives while it waits, whoever it was owed to; a `serverTime` read
+   * resolves only on the reply matched to it in send order.
+   */
+  requestCurrentTime(
+    timeoutMs: number,
+    purpose: CurrentTimePurpose,
+  ): Promise<number> {
     return new Promise<number>((resolve, reject) => {
-      const waiter: CurrentTimeWaiter = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          const idx = this.currentTimeWaiters.indexOf(waiter)
-          if (idx < 0) return
-          this.currentTimeWaiters.splice(idx, 1)
-          // A reply may still be in flight, so remember that it is owed and
-          // cannot be handed to a later probe as a fresh timestamp.
-          const credit = setTimeout(() => {
-            const at = this.currentTimeExpired_.indexOf(credit)
-            if (at >= 0) this.currentTimeExpired_.splice(at, 1)
-          }, CURRENT_TIME_REPLY_GRACE_MS)
-          credit.unref?.()
-          this.currentTimeExpired_.push(credit)
-          reject(new BrokerError('NETWORK', `currentTime request timed out after ${timeoutMs}ms`))
-        }, timeoutMs),
+      const entry: OwedCurrentTime = {
+        purpose,
+        waiter: {
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            if (!this.takeCurrentTimeWaiter(entry)) return
+            // A reply may still be in flight, so it stays owed and cannot be
+            // handed to a later server-time read as a fresh timestamp.
+            this.expireOwedCurrentTime(entry)
+            reject(new BrokerError('NETWORK', `currentTime request timed out after ${timeoutMs}ms`))
+          }, timeoutMs),
+        },
+        expiry: null,
       }
-      this.currentTimeWaiters.push(waiter)
+      this.currentTimeOwed_.push(entry)
 
       try {
         this.client_!.reqCurrentTime()
       } catch (err) {
-        const idx = this.currentTimeWaiters.indexOf(waiter)
-        if (idx >= 0) this.currentTimeWaiters.splice(idx, 1)
-        clearTimeout(waiter.timer)
+        // Never sent, so nothing is owed.
+        this.dropOwedCurrentTime(entry)
+        this.takeCurrentTimeWaiter(entry)
         reject(BrokerError.from(err, 'NETWORK'))
       }
     })
@@ -495,10 +514,39 @@ export class RequestBridge extends DefaultEWrapper {
 
   // ==================== Internal helpers ====================
 
-  /** Drop every outstanding "a reply is still owed" credit. A connection that
-   *  just died or just came up owes nothing. */
-  private clearCurrentTimeCredits(): void {
-    for (const credit of this.currentTimeExpired_.splice(0)) clearTimeout(credit)
+  /** Drop every owed reply nobody waits on. A connection that just died or
+   * just came up owes nothing. */
+  private dropAbandonedCurrentTimeReplies(): void {
+    for (const entry of [...this.currentTimeOwed_]) {
+      if (entry.waiter) continue
+      this.dropOwedCurrentTime(entry)
+    }
+  }
+
+  /** Keep an owed reply nobody waits on for the grace window, then forget it. */
+  private expireOwedCurrentTime(entry: OwedCurrentTime): void {
+    entry.expiry = setTimeout(() => this.dropOwedCurrentTime(entry), CURRENT_TIME_REPLY_GRACE_MS)
+    entry.expiry.unref?.()
+  }
+
+  /** Detach the caller still waiting on an owed reply, if any, and stop its
+   * deadline. The entry itself stays wherever it is in line. */
+  private takeCurrentTimeWaiter(entry: OwedCurrentTime): OwedCurrentTime['waiter'] {
+    const waiter = entry.waiter
+    entry.waiter = null
+    if (waiter) clearTimeout(waiter.timer)
+    return waiter
+  }
+
+  private clearOwedExpiry(entry: OwedCurrentTime): void {
+    if (entry.expiry) clearTimeout(entry.expiry)
+    entry.expiry = null
+  }
+
+  private dropOwedCurrentTime(entry: OwedCurrentTime): void {
+    this.clearOwedExpiry(entry)
+    const idx = this.currentTimeOwed_.indexOf(entry)
+    if (idx >= 0) this.currentTimeOwed_.splice(idx, 1)
   }
 
   /** Wall-clock (Date.now) reading of the last inbound TWS callback observed. */
@@ -637,11 +685,10 @@ export class RequestBridge extends DefaultEWrapper {
       this.settleOrderBatch(batch, error)
     }
 
-    for (const waiter of this.currentTimeWaiters.splice(0)) {
-      clearTimeout(waiter.timer)
-      waiter.reject(error)
+    for (const entry of this.currentTimeOwed_.splice(0)) {
+      this.clearOwedExpiry(entry)
+      this.takeCurrentTimeWaiter(entry)?.reject(error)
     }
-    this.clearCurrentTimeCredits()
   }
 
   // ==================== EWrapper callback overrides ====================
@@ -695,7 +742,7 @@ export class RequestBridge extends DefaultEWrapper {
   markAlive(): void {
     const wasDead = this.connectionDead_
     this.connectionDead_ = false
-    this.clearCurrentTimeCredits()
+    this.dropAbandonedCurrentTimeReplies()
     if (wasDead) this.connectionStateListener?.({ state: 'alive' })
   }
 
@@ -1040,16 +1087,22 @@ export class RequestBridge extends DefaultEWrapper {
     this.noteInbound()
     // currentTime is never pushed unsolicited, so any reply is a round trip.
     this.noteRoundTrip()
-    // Handing a reply owed to an abandoned probe to the next one would report
-    // a stale timestamp as fresh liveness evidence.
-    const credit = this.currentTimeExpired_.shift()
-    if (credit) {
-      clearTimeout(credit)
-      return
+    // The reply belongs to the oldest owed request. If nobody waits on that
+    // one any more, it is discarded rather than handed to a later server-time
+    // read as a fresh timestamp.
+    const owner = this.currentTimeOwed_.shift()
+    if (owner) {
+      this.clearOwedExpiry(owner)
+      this.takeCurrentTimeWaiter(owner)?.resolve(time)
     }
-    const waiter = this.currentTimeWaiters.shift()
-    if (!waiter) return
-    clearTimeout(waiter.timer)
-    waiter.resolve(time)
+    // Any reply proves the socket answers, so it settles every liveness probe.
+    // Each one's own reply is still owed and keeps its place in line.
+    for (const entry of this.currentTimeOwed_) {
+      if (entry.purpose !== 'liveness') continue
+      const waiter = this.takeCurrentTimeWaiter(entry)
+      if (!waiter) continue
+      this.expireOwedCurrentTime(entry)
+      waiter.resolve(time)
+    }
   }
 }
