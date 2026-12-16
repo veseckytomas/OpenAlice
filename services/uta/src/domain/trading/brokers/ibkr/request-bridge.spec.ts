@@ -167,14 +167,14 @@ describe('RequestBridge — socket probes and snapshots', () => {
       const reqCurrentTime = vi.fn()
       b.setClient({ reqCurrentTime } as never)
 
-      const slow = b.requestCurrentTime(5_000)
+      const slow = b.requestCurrentTime(5_000, 'serverTime')
       const slowSettled = vi.fn()
       slow.then(slowSettled, slowSettled)
       vi.advanceTimersByTime(4_900)
 
       // A short write probe started late must NOT inherit the heartbeat's
       // nearly-expired deadline.
-      const fast = b.requestCurrentTime(3_000)
+      const fast = b.requestCurrentTime(3_000, 'serverTime')
       expect(reqCurrentTime).toHaveBeenCalledTimes(2)
 
       vi.advanceTimersByTime(200)
@@ -196,7 +196,7 @@ describe('RequestBridge — socket probes and snapshots', () => {
       const b = new RequestBridge()
       b.setClient({ reqCurrentTime: vi.fn() } as never)
 
-      const probe = b.requestCurrentTime(3_000)
+      const probe = b.requestCurrentTime(3_000, 'serverTime')
       const settled = vi.fn()
       probe.then(settled, settled)
       vi.advanceTimersByTime(3_000)
@@ -204,7 +204,7 @@ describe('RequestBridge — socket probes and snapshots', () => {
 
       b.currentTime(1_784_289_600) // late reply for the dead probe
 
-      const next = b.requestCurrentTime(3_000)
+      const next = b.requestCurrentTime(3_000, 'serverTime')
       const nextSettled = vi.fn()
       next.then(nextSettled, nextSettled)
       await Promise.resolve()
@@ -224,8 +224,8 @@ describe('RequestBridge — socket probes and snapshots', () => {
       .mockImplementationOnce(() => {})
     b.setClient({ reqCurrentTime } as never)
 
-    await expect(b.requestCurrentTime()).rejects.toThrow(/socket write failed/)
-    const retry = b.requestCurrentTime()
+    await expect(b.requestCurrentTime(10_000, 'serverTime')).rejects.toThrow(/socket write failed/)
+    const retry = b.requestCurrentTime(10_000, 'serverTime')
     b.currentTime(1_784_289_601)
 
     await expect(retry).resolves.toBe(1_784_289_601)
@@ -554,7 +554,7 @@ describe('RequestBridge — current-time credit decay', () => {
       const b = new RequestBridge()
       b.setClient({ reqCurrentTime: vi.fn() } as never)
 
-      const dead = b.requestCurrentTime(3_000)
+      const dead = b.requestCurrentTime(3_000, 'serverTime')
       dead.catch(() => {})
       vi.advanceTimersByTime(3_000)
       await expect(dead).rejects.toThrow(/timed out after 3000ms/)
@@ -563,7 +563,7 @@ describe('RequestBridge — current-time credit decay', () => {
       // must be released, or every probe after it starves forever.
       vi.advanceTimersByTime(30_000)
 
-      const next = b.requestCurrentTime(3_000)
+      const next = b.requestCurrentTime(3_000, 'serverTime')
       b.currentTime(1_784_289_777)
       await expect(next).resolves.toBe(1_784_289_777)
     } finally {
@@ -577,14 +577,14 @@ describe('RequestBridge — current-time credit decay', () => {
       const b = new RequestBridge()
       b.setClient({ reqCurrentTime: vi.fn() } as never)
 
-      const dead = b.requestCurrentTime(3_000)
+      const dead = b.requestCurrentTime(3_000, 'serverTime')
       dead.catch(() => {})
       vi.advanceTimersByTime(3_000)
       await expect(dead).rejects.toThrow(/timed out/)
 
       b.markAlive()
 
-      const next = b.requestCurrentTime(3_000)
+      const next = b.requestCurrentTime(3_000, 'serverTime')
       b.currentTime(1_784_289_888)
       await expect(next).resolves.toBe(1_784_289_888)
     } finally {
@@ -666,7 +666,7 @@ describe('RequestBridge — last round trip', () => {
       expect(b.lastRoundTripAt).toBe(2_000_000)
 
       vi.setSystemTime(2_000_500)
-      const probe = b.requestCurrentTime(3_000)
+      const probe = b.requestCurrentTime(3_000, 'serverTime')
       b.currentTime(1_784_289_600)
       await probe
       expect(b.lastRoundTripAt).toBe(2_000_500)
@@ -704,5 +704,86 @@ describe('RequestBridge — last round trip', () => {
     b.markDead()
 
     expect(b.lastRoundTripAt).toBe(0)
+  })
+})
+
+describe('RequestBridge — liveness probes vs server-time reads', () => {
+  it('resolves a liveness probe even when a reply is still owed to an expired probe', async () => {
+    vi.useFakeTimers()
+    try {
+      const b = new RequestBridge()
+      b.setClient({ reqCurrentTime: vi.fn() } as never)
+
+      const dropped = b.requestCurrentTime(10_000, 'liveness')
+      dropped.catch(() => {})
+      vi.advanceTimersByTime(10_000)
+      await expect(dropped).rejects.toThrow(/timed out after 10000ms/)
+
+      // The gateway never answers the dropped probe; the retry's own reply
+      // must not be discarded against it.
+      const retry = b.requestCurrentTime(10_000, 'liveness')
+      b.currentTime(1_784_289_700)
+      await expect(retry).resolves.toBe(1_784_289_700)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves every waiting liveness probe with one reply', async () => {
+    const b = new RequestBridge()
+    b.setClient({ reqCurrentTime: vi.fn() } as never)
+
+    const heartbeat = b.requestCurrentTime(15_000, 'liveness')
+    const write = b.requestCurrentTime(10_000, 'liveness')
+    b.currentTime(1_784_289_600)
+
+    await expect(heartbeat).resolves.toBe(1_784_289_600)
+    await expect(write).resolves.toBe(1_784_289_600)
+  })
+
+  it('never hands a server-time read the late reply owed to an expired liveness probe', async () => {
+    vi.useFakeTimers()
+    try {
+      const b = new RequestBridge()
+      b.setClient({ reqCurrentTime: vi.fn() } as never)
+
+      const probe = b.requestCurrentTime(3_000, 'liveness')
+      probe.catch(() => {})
+      vi.advanceTimersByTime(3_000)
+      await expect(probe).rejects.toThrow(/timed out/)
+
+      const read = b.requestCurrentTime(3_000, 'serverTime')
+      const settled = vi.fn()
+      read.then(settled, settled)
+      b.currentTime(1_784_289_600) // late reply for the expired probe
+      await Promise.resolve()
+      expect(settled).not.toHaveBeenCalled()
+
+      b.currentTime(1_784_289_777)
+      await expect(read).resolves.toBe(1_784_289_777)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a liveness probe answered early in line, so its own late reply cannot reach a server-time read', async () => {
+    const b = new RequestBridge()
+    b.setClient({ reqCurrentTime: vi.fn() } as never)
+
+    const first = b.requestCurrentTime(10_000, 'liveness')
+    const second = b.requestCurrentTime(10_000, 'liveness')
+    b.currentTime(1_784_289_600) // answers `first`, and `second` with it
+    await expect(second).resolves.toBe(1_784_289_600)
+    await first
+
+    const read = b.requestCurrentTime(3_000, 'serverTime')
+    const settled = vi.fn()
+    read.then(settled, settled)
+    b.currentTime(1_784_289_601) // `second`'s own reply, now late
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+
+    b.currentTime(1_784_289_650)
+    await expect(read).resolves.toBe(1_784_289_650)
   })
 })

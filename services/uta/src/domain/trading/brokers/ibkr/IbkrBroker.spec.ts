@@ -789,6 +789,73 @@ describe('IbkrBroker — write probe after a fresh round trip', () => {
   })
 })
 
+describe('IbkrBroker — liveness probes ignore owed replies', () => {
+  it('passes the write probe when the first probe is dropped and the retry is answered', async () => {
+    vi.useFakeTimers()
+    try {
+      const { broker, client, markDead, probes, dropNextProbe } = brokerOnScriptedGateway()
+      dropNextProbe()
+      const { contract, order } = stkOrder()
+
+      const result = await settleWithFakeTime(broker.placeOrder(contract, order))
+
+      expect(result).toMatchObject({ success: true })
+      expect(probes.map(p => p.dropped)).toEqual([true, false])
+      expect(markDead).not.toHaveBeenCalled()
+      expect(client.placeOrder).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the account online when a write follows a heartbeat whose reply was dropped', async () => {
+    vi.useFakeTimers()
+    try {
+      const { broker, bridge, client, markDead, probes, dropNextProbe } = brokerOnScriptedGateway()
+      const heartbeat = broker as unknown as { startHeartbeat(): void; stopHeartbeat(): void }
+      heartbeat.startHeartbeat()
+      try {
+        dropNextProbe()
+        await vi.advanceTimersByTimeAsync(45_000 + 15_000 + 1_000)
+        expect(probes).toHaveLength(1)
+
+        const { contract, order } = stkOrder()
+        const result = await settleWithFakeTime(broker.placeOrder(contract, order))
+
+        expect(result).toMatchObject({ success: true })
+        expect(markDead).not.toHaveBeenCalled()
+        expect(bridge.connectionDead).toBe(false)
+        expect(client.placeOrder).toHaveBeenCalledOnce()
+      } finally {
+        heartbeat.stopHeartbeat()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('probes liveness for writes and the heartbeat, but reads the market clock as server time', async () => {
+    vi.useFakeTimers()
+    try {
+      const { broker, bridge } = brokerWithContractIo(recordedContract('aapl-stock'))
+      const { contract, order } = stkOrder()
+      await broker.placeOrder(contract, order)
+      expect(bridge.requestCurrentTime).toHaveBeenLastCalledWith(expect.any(Number), 'liveness')
+
+      const heartbeat = broker as unknown as { startHeartbeat(): void; stopHeartbeat(): void }
+      heartbeat.startHeartbeat()
+      await vi.advanceTimersByTimeAsync(45_000)
+      heartbeat.stopHeartbeat()
+      expect(bridge.requestCurrentTime).toHaveBeenLastCalledWith(expect.any(Number), 'liveness')
+
+      await broker.getMarketClock()
+      expect(bridge.requestCurrentTime).toHaveBeenLastCalledWith(expect.any(Number), 'serverTime')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('IbkrBroker — liveness policy', () => {
   it('retries a missed write probe once before failing the write', async () => {
     const { broker, bridge, client } = brokerWithContractIo(recordedContract('aapl-stock'))
