@@ -122,6 +122,10 @@ export interface PushResult {
   operationCount: number
   submitted: OperationResult[]
   rejected: OperationResult[]
+  /** Set when the post-push state read failed. The commit is still recorded
+   *  with each operation's real result; its `stateAfter` is the last known
+   *  snapshot rather than a fresh one. */
+  stateError?: string
 }
 
 export interface RejectResult {

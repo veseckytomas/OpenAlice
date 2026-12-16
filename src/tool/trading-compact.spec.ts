@@ -3,7 +3,7 @@ import Decimal from 'decimal.js'
 import {
   val, money, price,
   compactContract, compactOrderFields, compactOperation,
-  compactResult, compactStatus, compactAccountInfo,
+  compactResult, compactStatus, compactAccountInfo, compactPushResult,
 } from './trading-compact.js'
 
 describe('val — sentinel normalization', () => {
@@ -130,5 +130,24 @@ describe('compactAccountInfo', () => {
       unrealizedPnL: '150.49', realizedPnL: '-0.37', initMarginReq: '1.12',
     })
     expect('buyingPower' in a).toBe(false)
+  })
+})
+
+describe('compactPushResult', () => {
+  it('keeps the state-read failure of a push that still recorded its commit', () => {
+    const r = compactPushResult({
+      hash: 'abc12345', message: 'exit plan', operationCount: 2,
+      submitted: [{ action: 'placeOrder', success: true, status: 'submitted', orderId: '7' }],
+      rejected: [{ action: 'placeOrder', success: false, status: 'rejected', error: 'offline' }],
+      stateError: 'offline',
+    })
+    expect(r.stateError).toBe('offline')
+    expect(r.submitted).toHaveLength(1)
+    expect(r.rejected).toHaveLength(1)
+  })
+
+  it('omits stateError when the state read succeeded', () => {
+    const r = compactPushResult({ hash: 'abc12345', message: 'm', operationCount: 0, submitted: [], rejected: [] })
+    expect(r).not.toHaveProperty('stateError')
   })
 })

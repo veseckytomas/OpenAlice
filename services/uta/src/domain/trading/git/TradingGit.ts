@@ -154,8 +154,18 @@ export class TradingGit implements ITradingGit {
       }
     }
 
-    // Snapshot state after execution
-    const stateAfter = await this.config.getGitState()
+    // Snapshot state after execution. Orders the broker already accepted
+    // must be recorded even when this read fails (typically the broker
+    // dropped mid-push): otherwise they are never tracked, and the commit
+    // stays pending, so a retry would place them a second time.
+    let stateAfter: GitState
+    let stateError: string | undefined
+    try {
+      stateAfter = await this.config.getGitState()
+    } catch (error) {
+      stateError = error instanceof Error ? error.message : String(error)
+      stateAfter = this.lastKnownState()
+    }
 
     const commit: GitCommit = {
       hash,
@@ -181,7 +191,28 @@ export class TradingGit implements ITradingGit {
     const rejected = results.filter((r) => !r.success)
     const submitted = results.filter((r) => r.success)
 
-    return { hash, message, operationCount: operations.length, submitted, rejected }
+    return {
+      hash,
+      message,
+      operationCount: operations.length,
+      submitted,
+      rejected,
+      ...(stateError !== undefined && { stateError }),
+    }
+  }
+
+  /** Newest recorded snapshot, or an empty one before the first commit. */
+  private lastKnownState(): GitState {
+    const last = this.commits[this.commits.length - 1]
+    if (last) return last.stateAfter
+    return {
+      netLiquidation: '0',
+      totalCashValue: '0',
+      unrealizedPnL: '0',
+      realizedPnL: '0',
+      positions: [],
+      pendingOrders: [],
+    }
   }
 
   async reject(reason: string | undefined, expectedPendingHash: string): Promise<RejectResult> {
